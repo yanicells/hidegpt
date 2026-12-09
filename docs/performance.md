@@ -50,13 +50,13 @@ from the run, or not a count.
 
 Only counts are budgeted. Times (`*_ms`) and instructions retired (`*_ginstr`) move with
 load, and a budget on them would fail at random. Most counts come out exactly the same on
-a busy machine. A few move between runs of one build: `stream300.renders` read 62,893,
-64,767 and 69,024 in three runs, because a few heavy commits (the library resent after a
+a busy machine. A few move between runs of one build: `stream300.renders` read 65,963,
+69,004 and 69,347 in three runs, because a few heavy commits (the library resent after a
 turn) land in the phase or not; `open.commits` reads 12 to 14, the box reads move a few
-percent, and `scroll300.commits` reads about 130 or about 200 (128, 197, 130 and 200 in four runs),
+percent, and `scroll300.commits` reads about 130 to 150 or about 200 to 213 (149, 213 and 213 in the last three runs),
 depending on how many scroll events land in one frame. The range and the 10% cover that.
-`scroll300.commits` sets its own headroom of 25%, as 10% over 200 left a run of the upper
-mode too little room, so it is a loose backstop: it catches a change that doubles the
+`scroll300.commits` sets its own headroom of 25%, as 10% over the upper mode left a run of
+it too little room, so it is a loose backstop: it catches a change that doubles the
 commits per scroll, not a small one.
 
 | Metric                                             | What it guards                                                              |
@@ -102,24 +102,21 @@ of 2), `cap`, an absolute max that the 10% rule never goes above, `ratchet`, whi
 keeps all five.
 
 A metric `waiting` on a PR is checked and shown, but does not fail the check: its row
-reads `waiting on #88: OVER ITS CAP of 500 by 69.9`, and the check names the PR. Once that
+reads `waiting on #88: OVER ITS CAP of 500 by 74.2`, and the check names the PR. Once that
 PR merges, remove `waiting` and run `pnpm bench:check --update`; from then on the budget
-fails like any other. Two budgets wait today:
-
-| Metric                        | Budget     | Waiting on | Today (base ed74b34) |
-| ----------------------------- | ---------- | ---------- | -------------------- |
-| `static.renderer_entry_js_kb` | cap 500 KB | B3 (#88)   | 569.9 KB             |
-| `static.renderer_woff_files`  | cap 0      | B2 (#91)   | 36 files             |
+fails like any other. One budget waits today: `static.renderer_entry_js_kb`, cap 500 KB,
+on B3 (#88); it reads 574.2 KB on base d5269ee. `static.renderer_woff_files` (cap 0) waited
+on B2 (#91) until it merged, and is live now.
 
 `static.renderer_woff_files` counts the `.woff` files in `out/renderer`. Electron loads
-woff2, so a `.woff` is dead weight; B2 removes all of them, and nothing else would notice
+woff2, so a `.woff` is dead weight; B2 removed all 36, and nothing else would notice
 them coming back (with B2 in, dropping its `woff2Only()` from `electron.vite.config.ts` brings back 36).
 
 A ratchet is for a size that may grow a little but should never be re-baselined upward
 without a decision. `static.renderer_css_kb` is one: all the renderer's CSS, uncompressed,
-in KiB. Its max is 10% over what it measured (73.1 KB, so 80.5); when the CSS shrinks far
-enough to go stale, `--update` lowers the max, and when it grows, `--update` keeps the old
-max. Only a hand edit of `max` in `budgets.json` raises it. (The B2 review dropped a fixed
+in KiB. It started at 10% over what it measured (73.1 KB, so 80.5). Every `--update` takes the
+lower of the old max and 10% over the new size: B2 brought the CSS to 68.3 KB, and the
+re-baseline after it lowered the max to 75.2. When the CSS grows, the max stays. Only a hand edit of `max` in `budgets.json` raises it. (The B2 review dropped a fixed
 67 KB target for total CSS, since UI work keeps adding real CSS; B2 is judged on its
 `@font-face` CSS, at most 14 KB, instead.)
 
@@ -128,18 +125,18 @@ A metric over its cap reads `OVER ITS CAP of 500 by 1.1 (a target set by hand)` 
 table, and the check ends with what to do: cut the bundle, or raise `cap` and say why.
 
 `static.renderer_entry_js_kb` has a cap of 500 (the B3 target), waiting on B3 (#88)
-since today's entry (570 KB) is over it. The cap is checked against
+since today's entry (574 KB) is over it. The cap is checked against
 the renderer JS the window loads before first paint: every `.js` file that
 `out/renderer/index.html` names (the entry script and its modulepreloads), summed
 uncompressed, in KiB (bytes / 1024). Lazy chunks do not count. B3 measures 494.0 KB alone;
 with UI-18 and UI-17 on top it measures 513,168 bytes, 501.1 KB, which the check reports
 as 1.1 over the cap.
 
-The stale rule does not make the cap redundant. B3 takes the entry from 570 to 494 KB,
-13% down and under its min (512.9), so the check fails as stale and asks for a
+The stale rule does not make the cap redundant. B3 takes the entry from about 574 to 494
+KB, 14% down and under its min (516.8), so the check fails as stale and asks for a
 re-baseline. But the re-baseline sets the max 10% over the new size (543.4 for 494), so
 without a cap the entry could grow back past the target. A smaller cut (under 10%) would
-not fire the stale rule at all, and the max would stay at 627. The cap holds the max at
+not fire the stale rule at all, and the max would stay at 631.7. The cap holds the max at
 500 whatever the baseline; the min still follows the measured size, so a further cut is
 still caught as stale.
 
