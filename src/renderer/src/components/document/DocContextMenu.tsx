@@ -2,10 +2,12 @@
 // T3 Code (apps/web/src/contextMenuFallback.ts, showContextMenuFallback) at commit 5c6f2f12.
 // Copyright (c) 2026 T3 Tools Inc. MIT License.
 
-import { lazy, Suspense, useEffect, useState, type RefObject } from 'react'
+import { useEffect, useState, type RefObject } from 'react'
 
-// The rows, and reading what was clicked, load on the first right click: only this listener is in the entry chunk.
-const DocContextPopup = lazy(() => import('./DocContextPopup').then((module) => ({ default: module.DocContextPopup })))
+import { DocContextPopup } from './DocContextPopup'
+
+/** How long a press may come before its right click and still say what had focus. */
+const PRESS_MS = 1000
 
 /** A right click in the page, kept as it was when it happened; DocContextPopup reads the rest from it. */
 export type Press = {
@@ -14,7 +16,7 @@ export type Press = {
   page: HTMLElement
   /** What was clicked. */
   element: Element | null
-  /** The selection at the time, copied, because the menu loads a moment later. */
+  /** The selection at the time, copied, because the menu reads it after the event. */
   range: Range | null
   /** What had focus before the press, focused again when the menu closes. */
   focus: HTMLElement | null
@@ -34,10 +36,11 @@ export function DocContextMenu({ pageRef }: { pageRef: RefObject<HTMLElement | n
   useEffect(() => {
     const page = pageRef.current
     if (!page) return
-    // Read before the press moves focus onto the page.
-    let before: HTMLElement | null = null
-    const onMouseDown = () => {
-      before = focusable(document.activeElement)
+    // Read before the press moves focus onto the page. A right click follows its press at once
+    // (macOS) or on release (elsewhere); an older press was a left click, so it says nothing.
+    let before: { focus: HTMLElement | null; at: number } | null = null
+    const onMouseDown = (event: MouseEvent) => {
+      before = { focus: focusable(document.activeElement), at: event.timeStamp }
     }
     const onContextMenu = (event: MouseEvent) => {
       event.preventDefault()
@@ -48,7 +51,7 @@ export function DocContextMenu({ pageRef }: { pageRef: RefObject<HTMLElement | n
         page,
         element: event.target instanceof Element ? event.target : null,
         range: selection?.rangeCount ? selection.getRangeAt(0).cloneRange() : null,
-        focus: before ?? focusable(document.activeElement),
+        focus: before && event.timeStamp - before.at < PRESS_MS ? before.focus : focusable(document.activeElement),
       })
       before = null
       setOpen(true)
@@ -62,9 +65,5 @@ export function DocContextMenu({ pageRef }: { pageRef: RefObject<HTMLElement | n
   }, [pageRef])
 
   if (!press) return null
-  return (
-    <Suspense fallback={null}>
-      <DocContextPopup press={press} open={open} onOpenChange={setOpen} />
-    </Suspense>
-  )
+  return <DocContextPopup press={press} open={open} onOpenChange={setOpen} />
 }

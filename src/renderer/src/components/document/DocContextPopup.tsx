@@ -12,6 +12,7 @@ import type { Shortcut } from '../../shortcuts'
 import { Menu } from '../ui/menu'
 import { MenuRows, type Item } from '../ui/MenuPanel'
 import { renderClosingPositioner } from '../ui/closing-positioner'
+import { isStealthy } from '../../../../shared/stealth'
 import type { Press } from './DocContextMenu'
 
 /** What the right click landed on. */
@@ -34,22 +35,6 @@ const WORD = /^[\p{L}\p{N}][\p{L}\p{N}'’-]*$/u
 const WORD_CHAR = /[\p{L}\p{N}'’-]/u
 const MAX_WORD = 40
 
-// TODO(stealth): use `isStealthy` from src/shared/stealth.ts when the ARCH chain lands on this base,
-// and drop this copy of its banned words (and with it this second vendor-name literal).
-const HIDDEN = new Set(
-  'ai assistant agent model prompt llm token bot mcp sdk cli subagent provider claude codex opencode chatgpt anthropic openai gpt copilot hidegpt'.split(
-    ' ',
-  ),
-)
-
-/** Whether Define may quote `word` on the page: not when any letter run of it, or that run less a plural "s", is a hidden word. */
-function quotable(word: string): boolean {
-  return !word
-    .toLowerCase()
-    .split(/[^\p{L}]+/u)
-    .some((part) => HIDDEN.has(part) || (part.endsWith('s') && HIDDEN.has(part.slice(0, -1))))
-}
-
 /** The word around a point in the page text, the way Docs' caret picks it for Define. */
 function wordAt(x: number, y: number): string | null {
   const position = document.caretPositionFromPoint?.(x, y)
@@ -63,18 +48,17 @@ function wordAt(x: number, y: number): string | null {
   return text.slice(start, end)
 }
 
-/** The word Define names: a lone selected word, else the word under the pointer, if the page may show it. */
+/** The word Define names: a lone selected word, else the word under the pointer, if the stealth gate lets the page show it. */
 function defineWord(selected: string, x: number, y: number): string | null {
   const trimmed = selected.trim()
   const word = trimmed ? trimmed : (wordAt(x, y) ?? '')
-  return WORD.test(word) && word.length <= MAX_WORD && quotable(word) ? word : null
+  return WORD.test(word) && word.length <= MAX_WORD && isStealthy(word) ? word : null
 }
 
 /** Reads what a right click in the page landed on. */
 function readTarget({ x, y, page, element, range }: Press): Target {
   const composer = page.querySelector<HTMLTextAreaElement>('[data-testid="composer"]')
-  const href = element?.closest('a[href]')?.getAttribute('href') ?? null
-  const link = href && page.contains(element) ? href : null
+  const link = element?.closest('a[href]')?.getAttribute('href') ?? null
   const field = element?.closest<HTMLTextAreaElement | HTMLInputElement>('textarea, input') ?? null
   if (field) {
     const start = field.selectionStart ?? 0

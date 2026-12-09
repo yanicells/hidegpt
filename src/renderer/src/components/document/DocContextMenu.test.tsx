@@ -7,8 +7,6 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import type { HideGptApi } from '../../../../shared/api'
 import { DocContextMenu } from './DocContextMenu'
-// Loaded up front, as the app's bridge would be, so its lazy import resolves at once.
-import './DocContextPopup'
 
 import '@testing-library/jest-dom/vitest'
 
@@ -160,5 +158,41 @@ describe('DocContextMenu', () => {
     await user.keyboard('{Escape}')
     await waitFor(() => expect(screen.queryByTestId('doc-context-menu')).not.toBeInTheDocument())
     expect(composer).toHaveFocus()
+  })
+
+  it('leaves focus where the person moved it while the menu was open', async () => {
+    mount()
+    const composer = screen.getByTestId('composer')
+    composer.focus()
+    fireEvent.mouseDown(screen.getByTestId('text'), { button: 2 })
+    fireEvent.contextMenu(screen.getByTestId('text'))
+    await screen.findByTestId('doc-context-menu')
+    const elsewhere = screen.getByTestId('source')
+    elsewhere.focus()
+    fireEvent.keyDown(screen.getByTestId('doc-context-menu'), { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByTestId('doc-context-menu')).not.toBeInTheDocument())
+    expect(elsewhere).toHaveFocus()
+  })
+
+  it('forgets the press once its menu opened, so a later menu from the keyboard returns to what has focus then', async () => {
+    const user = userEvent.setup()
+    mount()
+    const composer = screen.getByTestId('composer')
+    composer.focus()
+    fireEvent.mouseDown(screen.getByTestId('text'), { button: 2 })
+    fireEvent.contextMenu(screen.getByTestId('text'))
+    await screen.findByTestId('doc-context-menu')
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByTestId('doc-context-menu')).not.toBeInTheDocument())
+
+    // The context-menu key on a focused link: no press comes first.
+    const link = screen.getByTestId('source')
+    link.focus()
+    fireEvent.contextMenu(link)
+    await screen.findByTestId('doc-context-menu')
+    row('copy-link').closest<HTMLElement>('[role="menu"]')?.focus()
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByTestId('doc-context-menu')).not.toBeInTheDocument())
+    expect(link).toHaveFocus()
   })
 })
