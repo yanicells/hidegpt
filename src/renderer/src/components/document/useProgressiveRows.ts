@@ -43,7 +43,12 @@ export function useProgressiveRows(count: number): number {
     }
     // A MessageChannel task, unlike a nested timer, isn't clamped to 4 ms.
     const channel = new MessageChannel()
+    // `count` is read from this closure. That is safe because snapshot updates render on the
+    // sync lane, and React runs their passive effects in the same task, so this effect is
+    // replaced before the queued step can fire with an old count.
     channel.port1.onmessage = () => {
+      // Times render, commit and passive effects. The paginator's observer and layout run
+      // after this and are not counted (2 to 5 ms a step when measured).
       const started = performance.now()
       // Rendered here rather than in a later scheduler task, so the time is the step's own.
       flushSync(() =>
@@ -55,7 +60,8 @@ export function useProgressiveRows(count: number): number {
       step.current = nextStep(step.current, performance.now() - started)
     }
     channel.port2.postMessage(null)
-    // A message already queued finds no handler, so nothing runs after unmount.
+    // A closed port delivers nothing; dropping the handler is extra safety, so nothing runs
+    // after unmount even if a message is already queued.
     return () => {
       channel.port1.onmessage = null
       channel.port1.close()

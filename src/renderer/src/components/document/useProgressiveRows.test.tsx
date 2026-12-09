@@ -106,6 +106,29 @@ describe('useProgressiveRows', () => {
     expect(limits).toEqual([12, 24, 36, 48, 54, 57, 58, 59])
   })
 
+  // The step reads `count` from the effect, so a document that grows mid-open keeps stepping.
+  it('keeps stepping when the document grows mid-open', () => {
+    const { result, rerender } = open(30)
+    nextStep(10)
+    rerender({ rows: 100 })
+    const limits = [result.current]
+    while (result.current < 100) {
+      nextStep(10)
+      limits.push(result.current)
+    }
+    expect(limits).toEqual([24, 36, 48, 60, 72, 84, 96, 100])
+  })
+
+  it('finishes the open when the document shrinks below the rows on the page', () => {
+    const { result, rerender } = open(100)
+    nextStep(10)
+    rerender({ rows: 20 })
+    expect(result.current).toBe(20)
+    // Fully open now, so later rows render at once.
+    rerender({ rows: 90 })
+    expect(result.current).toBe(90)
+  })
+
   it('does no work after unmount', () => {
     const { result, unmount } = open(500)
     nextStep(1)
