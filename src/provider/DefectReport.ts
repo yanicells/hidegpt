@@ -4,7 +4,7 @@ import * as Cause from 'effect/Cause'
 import * as Effect from 'effect/Effect'
 import * as Random from 'effect/Random'
 
-import { type ExpectedError, isExpectedError, type ProviderError } from './errors'
+import { type ExpectedError, isExpectedError, isRefusal, type ProviderError } from './errors'
 
 /** Eight hex digits that tie a line on screen to its line in the log. */
 export const newReportId: Effect.Effect<string> = Effect.map(Random.nextIntBetween(0, 0xffff_ffff), (id) =>
@@ -99,7 +99,8 @@ export function errorLogFields(error: ExpectedError): Record<string, unknown> {
 /**
  * What failed, for the page to word (`present.ts`): the expected error, or
  * null for a defect or a bare interruption, and the report id its log line
- * carries. A rejection ("there is nothing to send") is not logged, so has none.
+ * carries. A refusal ("there is nothing to send", `isRefusal`) is not logged,
+ * so has none.
  */
 export interface FailureReport {
   readonly error: ExpectedError | null
@@ -119,7 +120,7 @@ export const reportError = (message: string, error: ProviderError): Effect.Effec
 
 /**
  * What a failed effect reports. A tagged error is logged as a warning by its
- * fields (unless it only says the request could not happen right now); a
+ * fields (unless it is a refusal: the request could not happen right now); a
  * defect, or a failure that is not a tagged error, is logged in full. Either
  * way the page gets a report id, never the raw text. A defect anywhere in the
  * cause wins, even beside a tagged error.
@@ -132,6 +133,7 @@ export const describeFailure = (cause: Cause.Cause<unknown>): Effect.Effect<Fail
   if (!reason) return Effect.succeed({ error: null, reportId: null })
   const error = reason.error
   if (!isExpectedError(error)) return defect
-  if (error._tag === 'CommandRejectedError') return Effect.succeed({ error, reportId: null })
+  // The tag check again only narrows the type for `reportError`.
+  if (error._tag === 'CommandRejectedError' || isRefusal(error)) return Effect.succeed({ error, reportId: null })
   return Effect.map(reportError('Request failed', error), (reportId) => ({ error, reportId }))
 }

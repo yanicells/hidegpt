@@ -37,6 +37,31 @@ export const Rejection = Schema.Literals([
 ])
 export type Rejection = typeof Rejection.Type
 
+/**
+ * Whether a reason means something went wrong (logged, with a report id the
+ * banner shows) or only that the request can't happen right now (the person
+ * can fix it; nothing to report).
+ */
+const WENT_WRONG: Record<Rejection, boolean> = {
+  nothing_to_send: false,
+  busy: false,
+  document_gone: false,
+  document_missing: true,
+  stop_failed: false,
+  needs_folder: false,
+  needs_git_folder: false,
+  sign_in_elsewhere: false,
+  tools_in_terminal: false,
+  attachment_unreadable: true,
+  request_gone: false,
+  answer_refused: true,
+  no_model: false,
+  session_ended: true,
+  library_unavailable: true,
+  open_elsewhere: false,
+  sign_in_unsupported: false,
+}
+
 /** A request (or the startup handshake) took longer than its deadline. */
 export class ProviderTimeoutError extends Schema.TaggedError<ProviderTimeoutError>()('ProviderTimeoutError', {
   provider: ProviderId,
@@ -150,6 +175,16 @@ export const endsConnection = (error: ProviderError): boolean =>
   error._tag === 'ProcessExitedError' || error._tag === 'ProviderTimeoutError' || error._tag === 'ProviderDefectError'
 
 export type ExpectedError = ProviderError | CommandRejectedError
+
+/**
+ * A request turned down because it can't happen right now: every
+ * `CommandRejectedError`, and a provider refusal whose reason says the same.
+ * Nothing went wrong, so it is not logged and has no report id. (`stop_failed`
+ * is logged where it happens, by the error behind it.)
+ */
+export const isRefusal = (error: ExpectedError): boolean =>
+  error._tag === 'CommandRejectedError' ||
+  (error._tag === 'ProviderRequestError' && error.reason !== undefined && !WENT_WRONG[error.reason])
 
 /** A failure Docs expects (one of the errors above); anything else is a defect. */
 export const isExpectedError: (error: unknown) => error is ExpectedError = Schema.is(

@@ -62,6 +62,26 @@ describe('describeFailure', () => {
     }),
   )
 
+  it.effect('treats a provider refusal the person can fix like a rejection, and reports one that went wrong', () =>
+    Effect.gen(function* () {
+      const refusal = (reason: 'busy' | 'answer_refused') =>
+        failWith(
+          Effect.fail(new ProviderRequestError({ provider: 'claude', operation: 'send', detail: reason, reason })),
+        )
+      const busy = yield* refusal('busy')
+      expect([busy.sentence, busy.reportId, busy.logged]).toEqual([
+        'Wait for the current answer to finish, or stop it first.',
+        null,
+        [],
+      ])
+      const refused = yield* refusal('answer_refused')
+      expect(refused.reportId).toMatch(/^[0-9a-f]{8}$/)
+      expect(refused.logged).toEqual([
+        { level: 'Warn', text: expect.stringContaining(`"reportId":"${refused.reportId}"`) },
+      ])
+    }),
+  )
+
   it.effect('hides a defect’s raw text behind a plain sentence and logs the cause', () =>
     Effect.gen(function* () {
       const { sentence, reportId, logged } = yield* failWith(
