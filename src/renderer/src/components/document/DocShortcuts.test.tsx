@@ -5,8 +5,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { HideGptApi } from '../../../../shared/api'
 import { DocShortcuts } from './DocShortcuts'
-// Loaded up front, so the dialog's lazy import resolves at once.
-import './ShortcutsDialog'
 
 import '@testing-library/jest-dom/vitest'
 
@@ -38,6 +36,10 @@ describe('DocShortcuts', () => {
     const handled = new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', metaKey: true, cancelable: true })
     handled.preventDefault()
     window.dispatchEvent(handled)
+    expect(print).toHaveBeenCalledOnce()
+
+    // Nor is a key that ends an IME composition.
+    fireEvent.keyDown(window, { key: 'p', code: 'KeyP', metaKey: true, isComposing: true })
     expect(print).toHaveBeenCalledOnce()
   })
 
