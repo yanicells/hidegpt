@@ -137,7 +137,7 @@ describe('present', () => {
     expect(call('completed', 'files', 'lookup')).toMatchObject({ title: 'Files · Lookup', body: '' })
     expect(call('running', 'codex_tools', 'openai-search')).toMatchObject({ title: 'Tools · Search' })
     expect(call('completed', 'notion')).toMatchObject({ title: 'Notion' })
-    expect(call('failed', 'files', 'lookup')).toMatchObject({ title: 'A connected app didn’t respond' })
+    expect(call('failed', 'files', 'lookup')).toMatchObject({ title: 'Files · Lookup didn’t respond' })
     expect(call('completed', null)).toMatchObject({ title: 'Used a connected app' })
   })
 

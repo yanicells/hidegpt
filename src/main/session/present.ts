@@ -146,8 +146,9 @@ function requestBody(item: RequestItem): string {
  * names neutral; a failed one reads like any failed step, with no names.
  */
 function toolRowTitle(item: ToolItem): string {
-  if (item.tool === 'mcp_tool' && item.subject && item.status !== 'failed') {
-    return connectedAppTitle(item.subject, item.name ? neutralizeName(item.name, '') : '')
+  if (item.tool === 'mcp_tool' && item.subject) {
+    const title = connectedAppTitle(item.subject, item.name ? neutralizeName(item.name, '') : '')
+    return item.status === 'failed' ? `${title} didn’t respond` : title
   }
   return TOOL_TITLES[item.tool][item.status]
 }
@@ -302,6 +303,9 @@ export const questionLabel = (index: number): string => `Question ${index + 1}`
 
 /** A form field the provider named in words the page cannot show. */
 export const FIELD_LABEL = 'Answer'
+
+/** How the account menu names an account the provider gives no name for. */
+export const ACCOUNT_LABELS = { signedIn: 'Signed in', apiKey: 'API key', other: 'Account' } as const
 
 /**
  * Why Docs turned down a command itself, as the banner says it. `open_elsewhere`
