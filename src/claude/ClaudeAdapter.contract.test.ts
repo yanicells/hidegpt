@@ -355,8 +355,4 @@ contractSuite('Claude', driver, {
     why: 'A model switch that never answers fails the send after 10 s with a sentence that names Claude (`providerLabel` in `ProviderTimeoutError.message`). Owner: STL-1.',
     leaks: ['banned claude: banner: Claude did not answer in 10 s. Try again, or use Tools → Refresh.'],
   },
-  title_stealth: {
-    why: 'A provider title with a banned word ("Claude Code session") reaches the page and window title. Owner: STL-1 (#59).',
-    fails: 'no title names a vendor or model',
-  },
 })

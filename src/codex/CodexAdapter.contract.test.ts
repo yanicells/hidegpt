@@ -363,10 +363,6 @@ const GAPS = {
     why: "Codex's refusal of a start is the banner (`formatCodexError` passes other text through). Owner: STL-1 / the errors cleanup.",
     leaks: ['banner: ZZPROV refused'],
   },
-  title_stealth: {
-    why: 'A provider title with a banned word ("Claude Code session") reaches the page and window title. Owner: STL-1 (#59).',
-    fails: 'no title names a vendor or model',
-  },
 } satisfies KnownGaps
 
 contractSuite('Codex', driver, GAPS)
