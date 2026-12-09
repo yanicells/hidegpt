@@ -1385,6 +1385,365 @@
       "tol": 1
     },
     {
+      "id": "menus.align.width",
+      "section": "3.8",
+      "phase": "states",
+      "viewport": 1402,
+      "screen": "menu-align",
+      "kind": "box",
+      "selector": ".align-menu",
+      "prop": "w",
+      "target": 122,
+      "tol": 1,
+      "note": "Measured on research/gdocs-ref/menu-align.png (2x, halved)."
+    },
+    {
+      "id": "menus.align.height",
+      "section": "3.8",
+      "phase": "states",
+      "viewport": 1402,
+      "screen": "menu-align",
+      "kind": "box",
+      "selector": ".align-menu",
+      "prop": "h",
+      "target": 40,
+      "tol": 1
+    },
+    {
+      "id": "menus.align.x",
+      "section": "3.8",
+      "phase": "states",
+      "viewport": 1402,
+      "screen": "menu-align",
+      "kind": "box",
+      "selector": ".align-menu",
+      "prop": "x",
+      "relativeTo": {
+        "selector": ".toolbar .fold-align",
+        "prop": "x"
+      },
+      "target": 0,
+      "tol": 1,
+      "note": "Docs hangs the menu from the tool's left edge (for lists, the glyph half, not the caret)."
+    },
+    {
+      "id": "menus.align.y",
+      "section": "3.8",
+      "phase": "states",
+      "viewport": 1402,
+      "screen": "menu-align",
+      "kind": "box",
+      "selector": ".align-menu",
+      "prop": "y",
+      "relativeTo": {
+        "selector": ".toolbar .fold-align",
+        "prop": "bottom"
+      },
+      "target": 0,
+      "tol": 1,
+      "note": "Flush under the tool."
+    },
+    {
+      "id": "menus.line-spacing.width",
+      "section": "3.8",
+      "phase": "states",
+      "viewport": 1402,
+      "screen": "menu-line-spacing",
+      "kind": "box",
+      "selector": ".spacing-menu",
+      "prop": "w",
+      "target": 262,
+      "tol": 1,
+      "note": "Measured on research/gdocs-ref/menu-line-spacing.png (2x, halved)."
+    },
+    {
+      "id": "menus.line-spacing.height",
+      "section": "3.8",
+      "phase": "states",
+      "viewport": 1402,
+      "screen": "menu-line-spacing",
+      "kind": "box",
+      "selector": ".spacing-menu",
+      "prop": "h",
+      "target": 417,
+      "tol": 1
+    },
+    {
+      "id": "menus.line-spacing.x",
+      "section": "3.8",
+      "phase": "states",
+      "viewport": 1402,
+      "screen": "menu-line-spacing",
+      "kind": "box",
+      "selector": ".spacing-menu",
+      "prop": "x",
+      "relativeTo": {
+        "selector": ".toolbar .fold-spacing",
+        "prop": "x"
+      },
+      "target": 0,
+      "tol": 1,
+      "note": "Docs hangs the menu from the tool's left edge (for lists, the glyph half, not the caret)."
+    },
+    {
+      "id": "menus.line-spacing.y",
+      "section": "3.8",
+      "phase": "states",
+      "viewport": 1402,
+      "screen": "menu-line-spacing",
+      "kind": "box",
+      "selector": ".spacing-menu",
+      "prop": "y",
+      "relativeTo": {
+        "selector": ".toolbar .fold-spacing",
+        "prop": "bottom"
+      },
+      "target": 0,
+      "tol": 1,
+      "note": "Flush under the tool."
+    },
+    {
+      "id": "menus.checklist.width",
+      "section": "3.8",
+      "phase": "states",
+      "viewport": 1402,
+      "screen": "menu-checklist",
+      "kind": "box",
+      "selector": ".checklist-menu",
+      "prop": "w",
+      "target": 194,
+      "tol": 1,
+      "note": "Measured on research/gdocs-ref/menu-checklist.png (2x, halved)."
+    },
+    {
+      "id": "menus.checklist.height",
+      "section": "3.8",
+      "phase": "states",
+      "viewport": 1402,
+      "screen": "menu-checklist",
+      "kind": "box",
+      "selector": ".checklist-menu",
+      "prop": "h",
+      "target": 82,
+      "tol": 1
+    },
+    {
+      "id": "menus.checklist.x",
+      "section": "3.8",
+      "phase": "states",
+      "viewport": 1402,
+      "screen": "menu-checklist",
+      "kind": "box",
+      "selector": ".checklist-menu",
+      "prop": "x",
+      "relativeTo": {
+        "selector": ".toolbar .fold-checklist",
+        "prop": "x"
+      },
+      "target": 0,
+      "tol": 1,
+      "note": "Docs hangs the menu from the tool's left edge (for lists, the glyph half, not the caret)."
+    },
+    {
+      "id": "menus.checklist.y",
+      "section": "3.8",
+      "phase": "states",
+      "viewport": 1402,
+      "screen": "menu-checklist",
+      "kind": "box",
+      "selector": ".checklist-menu",
+      "prop": "y",
+      "relativeTo": {
+        "selector": ".toolbar .fold-checklist",
+        "prop": "bottom"
+      },
+      "target": 0,
+      "tol": 1,
+      "note": "Flush under the tool."
+    },
+    {
+      "id": "menus.bullets.width",
+      "section": "3.8",
+      "phase": "states",
+      "viewport": 1402,
+      "screen": "menu-bullets",
+      "kind": "box",
+      "selector": ".bullets-menu",
+      "prop": "w",
+      "target": 256,
+      "tol": 1,
+      "note": "Measured on research/gdocs-ref/menu-bullets.png (2x, halved)."
+    },
+    {
+      "id": "menus.bullets.height",
+      "section": "3.8",
+      "phase": "states",
+      "viewport": 1402,
+      "screen": "menu-bullets",
+      "kind": "box",
+      "selector": ".bullets-menu",
+      "prop": "h",
+      "target": 252,
+      "tol": 1
+    },
+    {
+      "id": "menus.bullets.x",
+      "section": "3.8",
+      "phase": "states",
+      "viewport": 1402,
+      "screen": "menu-bullets",
+      "kind": "box",
+      "selector": ".bullets-menu",
+      "prop": "x",
+      "relativeTo": {
+        "selector": ".toolbar .fold-bullets",
+        "prop": "x"
+      },
+      "target": 0,
+      "tol": 1,
+      "note": "Docs hangs the menu from the tool's left edge (for lists, the glyph half, not the caret)."
+    },
+    {
+      "id": "menus.bullets.y",
+      "section": "3.8",
+      "phase": "states",
+      "viewport": 1402,
+      "screen": "menu-bullets",
+      "kind": "box",
+      "selector": ".bullets-menu",
+      "prop": "y",
+      "relativeTo": {
+        "selector": ".toolbar .fold-bullets",
+        "prop": "bottom"
+      },
+      "target": 0,
+      "tol": 1,
+      "note": "Flush under the tool."
+    },
+    {
+      "id": "menus.numbered.width",
+      "section": "3.8",
+      "phase": "states",
+      "viewport": 1402,
+      "screen": "menu-numbered",
+      "kind": "box",
+      "selector": ".numbered-menu",
+      "prop": "w",
+      "target": 256,
+      "tol": 1,
+      "note": "Measured on research/gdocs-ref/menu-numbered.png (2x, halved)."
+    },
+    {
+      "id": "menus.numbered.height",
+      "section": "3.8",
+      "phase": "states",
+      "viewport": 1402,
+      "screen": "menu-numbered",
+      "kind": "box",
+      "selector": ".numbered-menu",
+      "prop": "h",
+      "target": 208,
+      "tol": 1
+    },
+    {
+      "id": "menus.numbered.x",
+      "section": "3.8",
+      "phase": "states",
+      "viewport": 1402,
+      "screen": "menu-numbered",
+      "kind": "box",
+      "selector": ".numbered-menu",
+      "prop": "x",
+      "relativeTo": {
+        "selector": ".toolbar .fold-numbered",
+        "prop": "x"
+      },
+      "target": 0,
+      "tol": 1,
+      "note": "Docs hangs the menu from the tool's left edge (for lists, the glyph half, not the caret)."
+    },
+    {
+      "id": "menus.numbered.y",
+      "section": "3.8",
+      "phase": "states",
+      "viewport": 1402,
+      "screen": "menu-numbered",
+      "kind": "box",
+      "selector": ".numbered-menu",
+      "prop": "y",
+      "relativeTo": {
+        "selector": ".toolbar .fold-numbered",
+        "prop": "bottom"
+      },
+      "target": 0,
+      "tol": 1,
+      "note": "Flush under the tool."
+    },
+    {
+      "id": "menus.align.button-pitch",
+      "section": "3.8",
+      "phase": "states",
+      "viewport": 1402,
+      "screen": "menu-align",
+      "kind": "box",
+      "selector": ".align-menu :nth-child(2 of .align-option)",
+      "prop": "x",
+      "relativeTo": {
+        "selector": ".align-menu .align-option",
+        "prop": "x"
+      },
+      "target": 28,
+      "tol": 1
+    },
+    {
+      "id": "menus.bullets.cell-pitch-x",
+      "section": "3.8",
+      "phase": "states",
+      "viewport": 1402,
+      "screen": "menu-bullets",
+      "kind": "box",
+      "selector": ".bullets-menu :nth-child(2 of .preset)",
+      "prop": "x",
+      "relativeTo": {
+        "selector": ".bullets-menu .preset",
+        "prop": "x"
+      },
+      "target": 80,
+      "tol": 1
+    },
+    {
+      "id": "menus.bullets.cell-pitch-y",
+      "section": "3.8",
+      "phase": "states",
+      "viewport": 1402,
+      "screen": "menu-bullets",
+      "kind": "box",
+      "selector": ".bullets-menu :nth-child(4 of .preset)",
+      "prop": "y",
+      "relativeTo": {
+        "selector": ".bullets-menu .preset",
+        "prop": "y"
+      },
+      "target": 90,
+      "tol": 1
+    },
+    {
+      "id": "menus.line-spacing.row-pitch",
+      "section": "3.8",
+      "phase": "states",
+      "viewport": 1402,
+      "screen": "menu-line-spacing",
+      "kind": "box",
+      "selector": ".spacing-menu :nth-child(2 of .menu-item)",
+      "prop": "y",
+      "relativeTo": {
+        "selector": ".spacing-menu .menu-item",
+        "prop": "y"
+      },
+      "target": 32,
+      "tol": 1
+    },
+    {
       "id": "suggestion.off-paper.1402.100",
       "section": "3.9",
       "viewport": 1402,
@@ -1459,6 +1818,225 @@
       "selector": ".streaming .doc-body > :last-child",
       "prop": "display",
       "target": "block"
+    },
+    {
+      "id": "find.bar.x",
+      "section": "UI-17",
+      "phase": "states",
+      "viewport": 1402,
+      "screen": "find-bar",
+      "kind": "box",
+      "selector": ".find-bar",
+      "prop": "x",
+      "target": 894,
+      "tol": 1,
+      "note": "gdocs-ref find-bar.png at 1402x877 (2x), in CSS px."
+    },
+    {
+      "id": "find.bar.y",
+      "section": "UI-17",
+      "phase": "states",
+      "viewport": 1402,
+      "screen": "find-bar",
+      "kind": "box",
+      "selector": ".find-bar",
+      "prop": "y",
+      "target": 113,
+      "tol": 1
+    },
+    {
+      "id": "find.bar.width",
+      "section": "UI-17",
+      "phase": "states",
+      "viewport": 1402,
+      "screen": "find-bar",
+      "kind": "box",
+      "selector": ".find-bar",
+      "prop": "w",
+      "target": 408,
+      "tol": 1
+    },
+    {
+      "id": "find.bar.height",
+      "section": "UI-17",
+      "phase": "states",
+      "viewport": 1402,
+      "screen": "find-bar",
+      "kind": "box",
+      "selector": ".find-bar",
+      "prop": "h",
+      "target": 72,
+      "tol": 1
+    },
+    {
+      "id": "find.field.x",
+      "section": "UI-17",
+      "phase": "states",
+      "viewport": 1402,
+      "screen": "find-bar",
+      "kind": "box",
+      "selector": ".find-field",
+      "prop": "x",
+      "target": 910,
+      "tol": 1
+    },
+    {
+      "id": "find.field.y",
+      "section": "UI-17",
+      "phase": "states",
+      "viewport": 1402,
+      "screen": "find-bar",
+      "kind": "box",
+      "selector": ".find-field",
+      "prop": "y",
+      "target": 129,
+      "tol": 1
+    },
+    {
+      "id": "find.field.width",
+      "section": "UI-17",
+      "phase": "states",
+      "viewport": 1402,
+      "screen": "find-bar",
+      "kind": "box",
+      "selector": ".find-field",
+      "prop": "w",
+      "target": 208,
+      "tol": 1
+    },
+    {
+      "id": "find.field.height",
+      "section": "UI-17",
+      "phase": "states",
+      "viewport": 1402,
+      "screen": "find-bar",
+      "kind": "box",
+      "selector": ".find-field",
+      "prop": "h",
+      "target": 40,
+      "tol": 1
+    },
+    {
+      "id": "find.label.ink-x",
+      "section": "UI-17",
+      "phase": "states",
+      "viewport": 1402,
+      "screen": "find-bar",
+      "kind": "ink",
+      "box": [920, 123, 60, 5],
+      "prop": "x",
+      "target": 926.5,
+      "tol": 1,
+      "note": "The label's ascender band above the field border, so the border notch stays out of the region."
+    },
+    {
+      "id": "find.count.ink-x",
+      "section": "UI-17",
+      "phase": "states",
+      "viewport": 1402,
+      "screen": "find-bar",
+      "kind": "ink",
+      "selector": "[data-testid=\"find-count\"]",
+      "prop": "x",
+      "target": 1068.5,
+      "tol": 1
+    },
+    {
+      "id": "find.count.ink-width",
+      "section": "UI-17",
+      "phase": "states",
+      "viewport": 1402,
+      "screen": "find-bar",
+      "kind": "ink",
+      "selector": "[data-testid=\"find-count\"]",
+      "prop": "w",
+      "target": 37,
+      "tol": 1
+    },
+    {
+      "id": "find.highlight.current",
+      "section": "UI-17",
+      "phase": "states",
+      "viewport": 1402,
+      "screen": "find-bar",
+      "kind": "pixel",
+      "at": [743.5, 333],
+      "target": "#88d393",
+      "tol": 8,
+      "note": "Inside the current match, above its caps. The reference page sits 54.5px further left (its tab outline state); the match boxes line up in y, so the points follow ours in x."
+    },
+    {
+      "id": "find.highlight.other",
+      "section": "UI-17",
+      "phase": "states",
+      "viewport": 1402,
+      "screen": "find-bar",
+      "kind": "pixel",
+      "at": [505.5, 471],
+      "target": "#cdedd2",
+      "tol": 8
+    },
+    {
+      "id": "context.menu.x",
+      "section": "UI-17",
+      "phase": "states",
+      "viewport": 1402,
+      "screen": "document-context-ref",
+      "kind": "box",
+      "selector": ".doc-context-menu",
+      "prop": "x",
+      "target": 560,
+      "tol": 1,
+      "note": "gdocs-ref menu-context.png at 1402x877 (2x), in CSS px."
+    },
+    {
+      "id": "context.menu.y",
+      "section": "UI-17",
+      "phase": "states",
+      "viewport": 1402,
+      "screen": "document-context-ref",
+      "kind": "box",
+      "selector": ".doc-context-menu",
+      "prop": "y",
+      "target": 338,
+      "tol": 1
+    },
+    {
+      "id": "context.menu.width",
+      "section": "UI-17",
+      "phase": "states",
+      "viewport": 1402,
+      "screen": "document-context-ref",
+      "kind": "box",
+      "selector": ".doc-context-menu",
+      "prop": "w",
+      "target": 322,
+      "tol": 1
+    },
+    {
+      "id": "context.menu.height",
+      "section": "UI-17",
+      "phase": "states",
+      "viewport": 1402,
+      "screen": "document-context-ref",
+      "kind": "box",
+      "selector": ".doc-context-menu",
+      "prop": "h",
+      "target": 515,
+      "tol": 1
+    },
+    {
+      "id": "context.row.pitch",
+      "section": "UI-17",
+      "phase": "states",
+      "viewport": 1402,
+      "screen": "document-context-ref",
+      "kind": "box",
+      "selector": "[data-testid=\"context-copy\"]",
+      "prop": "y",
+      "relativeTo": { "selector": "[data-testid=\"context-cut\"]", "prop": "y" },
+      "target": 32,
+      "tol": 0.5
     }
   ]
 }

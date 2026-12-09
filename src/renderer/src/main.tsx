@@ -3,11 +3,14 @@ import { createRoot } from 'react-dom/client'
 
 import './fonts'
 import { App } from './app'
+import { reloadOnChunkLoadError } from './chunkReload'
 import { PageFallback, RenderErrorBoundary, reportRenderError } from './components/layout/RenderErrorBoundary'
 import { loadMarkdown } from './components/ui/loadMarkdown'
 import { TooltipProvider } from './components/ui/tooltip'
 import { addFontMenuFaces } from './fontMenu'
 import './styles/index.css'
+
+reloadOnChunkLoadError()
 
 const root = document.getElementById('root')
 if (!root) throw new Error('missing #root')
