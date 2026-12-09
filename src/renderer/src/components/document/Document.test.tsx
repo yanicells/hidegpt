@@ -116,6 +116,14 @@ describe('Document', () => {
     expect(screen.getByTestId('outline-a2-0')).toHaveTextContent('Red light at sunset')
   })
 
+  // A heading keeps its key while it streams, so only its text tells the memoized entry to update.
+  it('updates an outline entry whose heading grows while it streams', () => {
+    const question: Block = { kind: 'user', id: 'u1', text: 'Why is the sky blue?' }
+    const update = mount([question, { kind: 'agent', id: 'a1', text: '## Red' }], { streaming: true })
+    update([question, { kind: 'agent', id: 'a1', text: '## Red light' }])
+    expect(screen.getByTestId('outline-a1-0')).toHaveTextContent(/^Red light$/)
+  })
+
   it('renders only the new outline entries when earlier turns load above', () => {
     const question: Block = { kind: 'user', id: 'u2', text: 'Why is the sky blue?' }
     const answer: Block = { kind: 'agent', id: 'a2', text: '## Blue light\n## Red light' }
