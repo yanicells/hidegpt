@@ -213,5 +213,65 @@ export function withoutDescriptions(schema: unknown): unknown {
   return result;
 }
 
+/**
+ * HideGPT: schemas whose root `anyOf` may carry a sibling `oneOf` of required-key hints. Named
+ * like T3's `OpenStringEnumDefinitions`, so a new schema with this shape is a choice, not a
+ * silent rewrite.
+ */
+export const REQUIRED_HINT_UNIONS: ReadonlySet<string> = new Set(["DynamicToolCallResponse"]);
+
+function isRequiredHintUnion(node: Record<string, unknown>): boolean {
+  return (
+    Array.isArray(node.anyOf) &&
+    Array.isArray(node.oneOf) &&
+    node.oneOf.every(
+      (hint) =>
+        hint !== null &&
+        typeof hint === "object" &&
+        Object.keys(hint).every((key) => key === "required" || key === "title"),
+    )
+  );
+}
+
+/**
+ * HideGPT: Codex 0.175 types an untagged union (`DynamicToolCallResponse`) as an `anyOf` of
+ * objects plus a sibling `oneOf` that only names each branch's required key. Effect cannot
+ * express that constraint (its struct decoder ignores extra keys), so for a schema in
+ * `REQUIRED_HINT_UNIONS` the `oneOf` is dropped. That is harmless because HideGPT only encodes
+ * this reply and never decodes one. The same shape anywhere else throws, so generation fails
+ * until someone decides it is safe there too.
+ */
+export function withoutRequiredHints(name: string, schema: unknown): unknown {
+  const visit = (value: unknown, path: string): unknown => {
+    if (Array.isArray(value)) return value.map((child, index) => visit(child, `${path}[${index}]`));
+    if (value === null || typeof value !== "object") return value;
+    const node = value as Record<string, unknown>;
+    let dropHints = false;
+    if (isRequiredHintUnion(node)) {
+      if (path !== name || !REQUIRED_HINT_UNIONS.has(name)) {
+        throw new Error(
+          `${path} has an anyOf with a oneOf of required-key hints, which Effect cannot express. ` +
+            "Add it to REQUIRED_HINT_UNIONS (scripts/helpers.ts) only if HideGPT never decodes it.",
+        );
+      }
+      dropHints = true;
+    }
+    const result: Record<string, unknown> = {};
+    for (const [key, child] of Object.entries(node)) {
+      if (dropHints && key === "oneOf") continue;
+      result[key] =
+        (key === "properties" || key === "definitions") && child !== null && typeof child === "object"
+          ? Object.fromEntries(
+              Object.entries(child).map(([field, inner]) => [field, visit(inner, `${path}.${field}`)]),
+            )
+          : SCHEMA_KEYS.has(key)
+            ? visit(child, `${path}.${key}`)
+            : child;
+    }
+    return result;
+  };
+  return visit(schema, name);
+}
+
 // The positions the CLI's schemas nest schemas in, besides `properties` and `definitions`.
 const SCHEMA_KEYS = new Set(["items", "additionalProperties", "anyOf", "oneOf", "allOf"]);

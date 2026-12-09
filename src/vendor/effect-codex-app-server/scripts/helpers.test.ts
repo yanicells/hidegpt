@@ -8,6 +8,7 @@ import {
   UNRESOLVED_RESPONSE,
   versionMismatch,
   withoutDescriptions,
+  withoutRequiredHints,
 } from './helpers.ts'
 
 // Trimmed from codex-cli 0.172.0's `generate-ts` ClientRequest.ts. It publishes
@@ -103,5 +104,26 @@ describe('allowlist filter', () => {
       required: ['description'],
       enum: [{ description: 'a value, not a schema' }],
     })
+  })
+})
+
+describe('withoutRequiredHints', () => {
+  const hinted = {
+    anyOf: [
+      { type: 'object', properties: { contentItems: { type: 'array' } }, required: ['contentItems'] },
+      { type: 'object', properties: { errorMessage: { type: 'string' } }, required: ['errorMessage'] },
+    ],
+    oneOf: [{ required: ['contentItems'], title: 'A' }, { required: ['errorMessage'] }],
+  }
+
+  it('drops the hints from a named schema and keeps its alternatives', () => {
+    expect(withoutRequiredHints('DynamicToolCallResponse', hinted)).toEqual({ anyOf: hinted.anyOf })
+  })
+
+  it('throws on the same shape under another name or nested in a named schema', () => {
+    expect(() => withoutRequiredHints('OtherResponse', hinted)).toThrow('OtherResponse has an anyOf')
+    expect(() =>
+      withoutRequiredHints('DynamicToolCallResponse', { type: 'object', properties: { reply: hinted } }),
+    ).toThrow('DynamicToolCallResponse.reply has an anyOf')
   })
 })
