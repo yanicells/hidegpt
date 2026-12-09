@@ -180,6 +180,10 @@ Adapted from T3 Code commits 8a14762c and 5c6f2f12; each item says which.
     `apps/web/src/contextMenuFallback.ts`; giving focus back to the element
     focused before the menu, only while focus is still in it, from
     `showContextMenuFallback` in `contextMenuFallback.ts`.
+  - `src/renderer/src/chunkReload.ts` (commit 5c6f2f12): reloading the
+    window once per session when a lazy chunk fails to load, guarded by a
+    `sessionStorage` flag, from `apps/web/src/lib/chunkReloadGuard.ts` and its
+    `vite:preloadError` listener in `apps/web/src/main.tsx`.
   - `src/renderer/src/components/ui/`: these Base UI wrappers, adapted from
     `apps/web/src/components/ui/` at commit 8a14762c (each keeps a header
     pointing to its source):
