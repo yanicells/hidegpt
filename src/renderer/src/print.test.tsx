@@ -24,19 +24,25 @@ function braced(css: string, open: number): string {
   throw new Error('unbalanced braces')
 }
 
-/** Every selector that an `@media print` rule in the app's stylesheets sets to `display: none`. */
-function printHidden(): string {
-  const selectors: string[] = []
+/** Every `@media print` rule in the app's stylesheets, as [selector, declarations]. */
+function printRules(): Array<[string, string]> {
+  const rules: Array<[string, string]> = []
   for (const file of readdirSync(STYLES).filter((name) => name.endsWith('.css'))) {
     const css = readFileSync(join(STYLES, file), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
     for (const media of css.matchAll(/@media print\s*\{/g)) {
       const body = braced(css, media.index + media[0].length - 1)
-      for (const rule of body.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
-        if (/display:\s*none/.test(rule[2]!)) selectors.push(rule[1]!.trim())
-      }
+      for (const rule of body.matchAll(/([^{}]+)\{([^{}]*)\}/g)) rules.push([rule[1]!.trim(), rule[2]!])
     }
   }
-  return selectors.join(', ')
+  return rules
+}
+
+/** Every selector that an `@media print` rule sets to `display: none`. */
+function printHidden(): string {
+  return printRules()
+    .filter(([, declarations]) => /display:\s*none/.test(declarations))
+    .map(([selector]) => selector)
+    .join(', ')
 }
 
 async function mountDocument() {
@@ -94,6 +100,14 @@ describe('print', () => {
 
     for (const control of ['.page-sheets', '.load-older', '.composer-wrap']) {
       expect(paper.querySelector(control)?.matches(hidden)).toBe(true)
+    }
+    // An open find bar's highlights print as plain text.
+    for (const name of ['docs-find-match', 'docs-find-current']) {
+      const clear = printRules().some(
+        ([selector, declarations]) =>
+          selector.includes(`::highlight(${name})`) && /background-color:\s*transparent/.test(declarations),
+      )
+      expect(clear).toBe(true)
     }
     // The page text itself prints.
     expect(paper.querySelector('.paper-flow')?.matches(hidden)).toBe(false)

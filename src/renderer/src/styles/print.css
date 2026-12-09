@@ -34,6 +34,12 @@
     display: none !important;
   }
 
+  /* Find's highlights are a screen aid: an open find bar prints plain text. */
+  ::highlight(docs-find-match),
+  ::highlight(docs-find-current) {
+    background-color: transparent;
+  }
+
   html,
   body,
   #root,
