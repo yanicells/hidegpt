@@ -351,8 +351,4 @@ contractSuite('Claude', driver, {
     why: "Claude Code's refusal of a step before the turn (switching the model) is the banner (`errorDetail` returns the SDK error's message), and with no message its fallback names Claude. Owner: STL-1 / the errors cleanup.",
     leaks: ['banned claude: banner: Claude Code could not do that.', 'banner: ZZPROV refused'],
   },
-  passthrough_command: {
-    why: 'A model switch that never answers fails the send after 10 s with a sentence that names Claude (`providerLabel` in `ProviderTimeoutError.message`). Owner: STL-1.',
-    leaks: ['banned claude: banner: Claude did not answer in 10 s. Try again, or use Tools → Refresh.'],
-  },
 })

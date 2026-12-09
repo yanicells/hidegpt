@@ -421,9 +421,8 @@ describe('ProviderSessionManager', () => {
       yield* manager.dispatch({ op: 'openThread', threadId: 'thr_1' })
       yield* peer.exit(1, 'Error: config.toml is invalid')
       const lost = yield* until(manager, (snapshot) => snapshot.status === 'connecting')
-      expect(lost.error).toBe(
-        'Codex stopped unexpectedly (exit 1): Error: config.toml is invalid. Docs is reconnecting.',
-      )
+      // The crash's own words (its stderr) go to the log, never the banner.
+      expect(lost.error).toBe('Docs lost its connection and is reconnecting.')
       expect(lost.blocks).toHaveLength(2)
 
       yield* TestClock.adjust('1 second')

@@ -360,15 +360,13 @@ contractSuite('OpenCode', driver, {
     stream: ['ended but no turn was open'],
   },
   passthrough_crash: {
-    why: 'The same in-flight busy status as `exit_mid_turn` adopts a turn that never ends, and the crash banner names OpenCode (`providerLabel` in `ProcessExitedError.message`; owner ARCH-4c / STL-1).',
+    why: 'The same in-flight busy status as `exit_mid_turn` adopts a turn that never ends. Owner: ARCH-4c.',
     stream: ['on ses_1 never ended'],
-    leaks: ['banned opencode: banner: OpenCode stopped unexpectedly (exit 1). Docs is reconnecting.'],
   },
   passthrough_command: {
-    why: 'When the start times out, the tracker stops the late turn once OpenCode starts it (T3\'s recovery of an abandoned turn), but the fake still streams "Done." after its abort, and legacy events carry no native turn id to drop those frames by. Owner: ARCH-4c. The timeout\'s sentence also names OpenCode (`providerLabel` in `ProviderTimeoutError.message`). Owner: ARCH-4c / STL-1.',
+    why: 'When the start times out, the tracker stops the late turn once OpenCode starts it (T3\'s recovery of an abandoned turn), but the fake still streams "Done." after its abort, and legacy events carry no native turn id to drop those frames by. Owner: ARCH-4c.',
     fails: "the late turn's answer stays off the page",
     stream: ['streamed with no turn open'],
-    leaks: ['banned opencode: banner: OpenCode did not answer in 60 s. Try again, or use Tools → Refresh.'],
   },
   passthrough_rejected: {
     why: 'OpenCode\'s refusal of a prompt is the banner (`errorDetail` reads `body.data.message`), and each of `errorDetail`\'s own sentences names OpenCode: no message, a 404, no server, and an error with no text. Sending before the model list loads says "Pick a model first.", and "model" is a banned word. Owner: STL-1 / the errors cleanup.',

@@ -350,15 +350,10 @@ const GAPS = {
     why: 'Warning, config warning and guardian warning text go on the banner. Owner: ARCH-4a.',
     leaks: ['banner: ZZPROV config warning', 'banner: ZZPROV guardian warning', 'banner: ZZPROV warning'],
   },
-  passthrough_crash: {
-    why: "The process's stderr goes in the crash banner, and the banner names Codex (`providerLabel` in `ProcessExitedError.message`). Owner: ARCH-4a / STL-1.",
-    leaks: ['banned codex: banner: Codex stopped unexpectedly (exit 1): ZZPROV stderr. Docs is reconnecting.'],
-  },
   passthrough_command: {
-    why: "When the start times out, the tracker stops the late turn once Codex starts it (T3's recovery of an abandoned turn), but the legacy events carry no native turn id, so the late turn's \"Done.\" still reaches the page. Owner: ARCH-4a. The timeout's sentence also names Codex (`providerLabel` in `ProviderTimeoutError.message`). Owner: ARCH-4a / STL-1.",
+    why: 'When the start times out, the tracker stops the late turn once Codex starts it (T3\'s recovery of an abandoned turn), but the legacy events carry no native turn id, so the late turn\'s "Done." still reaches the page. Owner: ARCH-4a.',
     fails: "the late turn's answer stays off the page",
     stream: ['streamed with no turn open'],
-    leaks: ['banned codex: banner: Codex did not answer in 60 s. Try again, or use Tools → Refresh.'],
   },
   passthrough_rejected: {
     why: "Codex's refusal of a start is the banner (`formatCodexError` passes other text through). Owner: STL-1 / the errors cleanup.",
