@@ -40,14 +40,14 @@ OPSZ = {
     20: """
 accessibility_new add add_comment add_link add_to_drive arrow_drop_down arrow_right article
 article_fill bar_chart bookmark border_style check checklist chevron_right close cloud_done
-cloud_sync code content_copy content_cut content_paste crop_rotate delete description dictionary
+cloud_sync code content_copy content_cut content_paste content_paste_go crop_rotate delete description dictionary
 difference download draw draw_fill drive_file_move edit edit_note extension file_copy find_replace
 folder format_align_left format_bold format_clear format_color_text format_indent_decrease
 format_indent_increase format_italic format_line_spacing format_list_bulleted format_list_numbered
 format_list_numbered_rtl format_paint format_quote format_underlined functions help history
-horizontal_rule image info ink_highlighter insert_page_break keyboard keyboard_arrow_up language
+horizontal_rule image info ink_highlighter insert_page_break keyboard keyboard_arrow_down keyboard_arrow_up language
 link list list_alt_fill lock logout mail mic monitoring mood more_vert notifications offline_pin
-page_header person_add photo_camera print print_fill radio_button_checked rate_review redo remove
+page_header person_add person_book photo_camera print print_fill radio_button_checked rate_review redo remove
 school search select_all settings shield_person slideshow_fill smart_button special_character
 spellcheck star table table_fill tag text_fields text_format toc translate undo view_column
 visibility water_drop
