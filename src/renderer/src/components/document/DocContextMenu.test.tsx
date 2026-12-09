@@ -1,6 +1,7 @@
 /** @vitest-environment jsdom */
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { useRef } from 'react'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
@@ -29,6 +30,10 @@ function mount() {
       <>
         <article ref={pageRef}>
           <p data-testid="text">Photosynthesis turns light into sugar.</p>
+          <p data-testid="hidden-word">AI</p>
+          <a data-testid="source" href="https://example.com/leaf">
+            a source
+          </a>
           <textarea data-testid="composer" defaultValue="draft text" />
         </article>
         <p data-testid="outside">Not the page.</p>
@@ -109,5 +114,51 @@ describe('DocContextMenu', () => {
       fireEvent.contextMenu(screen.getByTestId('outside'))
     })
     expect(screen.queryByTestId('doc-context-menu')).not.toBeInTheDocument()
+  })
+
+  it('does not copy a selection outside the page', async () => {
+    mount()
+    select(screen.getByTestId('outside').firstChild!)
+    fireEvent.contextMenu(screen.getByTestId('text'))
+    await screen.findByTestId('doc-context-menu')
+    expect(row('copy')).toHaveAttribute('data-disabled')
+  })
+
+  it('copies the address of a link it was opened on', async () => {
+    const { writeText } = mount()
+    fireEvent.contextMenu(screen.getByTestId('text'))
+    await screen.findByTestId('doc-context-menu')
+    expect(screen.queryByTestId('context-copy-link')).not.toBeInTheDocument()
+    fireEvent.keyDown(screen.getByTestId('doc-context-menu'), { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByTestId('doc-context-menu')).not.toBeInTheDocument())
+
+    fireEvent.contextMenu(screen.getByTestId('source'))
+    fireEvent.click(await screen.findByTestId('context-copy-link'))
+    expect(writeText).toHaveBeenCalledWith('https://example.com/leaf')
+  })
+
+  it('names no hidden word in Define', async () => {
+    mount()
+    select(screen.getByTestId('hidden-word').firstChild!)
+    fireEvent.contextMenu(screen.getByTestId('hidden-word'))
+    const define = await screen.findByTestId('context-define')
+    expect(define).toHaveTextContent('Define')
+    expect(define).not.toHaveTextContent("'")
+  })
+
+  it('gives focus back to what had it when the menu closes from inside', async () => {
+    const user = userEvent.setup()
+    mount()
+    const composer = screen.getByTestId('composer')
+    composer.focus()
+    fireEvent.mouseDown(screen.getByTestId('text'), { button: 2 })
+    // Chromium moves focus off the writing line on the press.
+    composer.blur()
+    fireEvent.contextMenu(screen.getByTestId('text'))
+    await screen.findByTestId('doc-context-menu')
+    row('copy').closest<HTMLElement>('[role="menu"]')?.focus()
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByTestId('doc-context-menu')).not.toBeInTheDocument())
+    expect(composer).toHaveFocus()
   })
 })

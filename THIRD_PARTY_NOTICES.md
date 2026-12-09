@@ -158,7 +158,9 @@ Adapted from T3 Code commits 8a14762c and 5c6f2f12; each item says which.
     `DocContextPopup.tsx` (commit 5c6f2f12): reading the right-clicked target
     (selection, editable field) and enabling only the rows that apply, from
     the context-menu handler in `apps/desktop/src/window/DesktopWindow.ts` and
-    `apps/web/src/contextMenuFallback.ts`.
+    `apps/web/src/contextMenuFallback.ts`; giving focus back to the element
+    focused before the menu, only while focus is still in it, from
+    `showContextMenuFallback` in `contextMenuFallback.ts`.
   - `src/renderer/src/components/ui/`: these Base UI wrappers, adapted from
     `apps/web/src/components/ui/` at commit 8a14762c (each keeps a header
     pointing to its source):
