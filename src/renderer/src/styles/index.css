@@ -11,6 +11,7 @@
 @import './templates.css' layer(components);
 @import './header.css' layer(components);
 @import './toolbar.css' layer(components);
+@import './tool-menus.css' layer(components);
 @import './rail.css' layer(components);
 @import './print.css' layer(components);
 @import './workspace.css' layer(components);
@@ -22,3 +23,6 @@
 @import './loading.css' layer(components);
 @import './tabs.css' layer(components);
 @import './dialogs.css' layer(components);
+@import './find.css' layer(components);
+@import './context-menu.css' layer(components);
+@import './shortcuts.css' layer(components);

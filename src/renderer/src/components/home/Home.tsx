@@ -1,18 +1,21 @@
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 
 import { threadTitle } from '../../../../shared/labels'
 import type { Snapshot } from '../../../../shared/model'
 import { TEMPLATES, type Template } from '../../templates'
+import { RenderErrorBoundary } from '../layout/RenderErrorBoundary'
 import { MIcon } from '../ui/MaterialIcon'
 import { Tip } from '../ui/tooltip'
 import { DocCard } from './DocCard'
-import { FolderPicker } from './FolderPicker'
 import { groupByRecency } from './grouping'
 import { ListView } from './ListView'
 import { OwnerMenu, SortMenu, SORTS, type Owner, type Sort } from './OwnerMenu'
 import { projectFolders, threadProjectId } from './projects'
 import { TemplateCard } from './TemplateCard'
 import type { HomeView } from './useHomeView'
+
+// The folder picker opens on a click, so its code loads then, not with the app.
+const FolderPicker = lazy(() => import('./FolderPicker').then((module) => ({ default: module.FolderPicker })))
 
 /**
  * Docs home: template band plus recent documents. Projects are Drive folders:
@@ -147,14 +150,18 @@ export function Home({
         </div>
       </main>
       {picker ? (
-        <FolderPicker
-          folders={folders}
-          onClose={() => setPicker(false)}
-          onOpen={(id) => {
-            onProject(id)
-            setPicker(false)
-          }}
-        />
+        <RenderErrorBoundary fallback={null}>
+          <Suspense fallback={null}>
+            <FolderPicker
+              folders={folders}
+              onClose={() => setPicker(false)}
+              onOpen={(id) => {
+                onProject(id)
+                setPicker(false)
+              }}
+            />
+          </Suspense>
+        </RenderErrorBoundary>
       ) : null}
     </div>
   )

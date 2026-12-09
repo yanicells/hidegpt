@@ -7,6 +7,7 @@ import { SparkIcon } from '../ui/Icons'
 import { BlockView } from './BlockView'
 import { CommentsRail, hasPendingSuggestion } from './CommentsRail'
 import { Composer } from './Composer'
+import { DocExtrasMount } from './DocExtrasMount'
 import { inOutputView, useOutline, type OutlineEntry } from './outline'
 import { Paper } from './Paper'
 import { Ruler, VerticalRuler } from './Rulers'
@@ -93,6 +94,7 @@ export function Document({
   return (
     // has-cards makes room for the rail (approvals.css) without a :has() over the document.
     <div className={hasCards ? 'workspace has-cards' : 'workspace'} data-testid="document" ref={scrollRef}>
+      <DocExtrasMount flowRef={contentRef} scrollRef={scrollRef} release={release} pageRef={paperRef} />
       <div className="doc-layout">
         <VerticalRuler />
         <Outline outputOnly={outputOnly} onNew={onNew} onJump={jumpTo} autoCollapse={hasCards && crowded} />
