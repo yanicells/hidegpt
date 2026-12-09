@@ -4,7 +4,8 @@
  * Copyright (c) 2026 T3 Tools Inc. Licensed under the MIT License; see THIRD_PARTY_NOTICES.md.
  */
 
-const RELOADED_KEY = 'hidegpt:chunk-reloaded'
+// Visible in DevTools, so it carries no real name (stealth scan).
+const RELOADED_KEY = 'docs:chunk-reloaded'
 
 /**
  * Reloads the window for a lazy chunk that failed to load (an update replaced
