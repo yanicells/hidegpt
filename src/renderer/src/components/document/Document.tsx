@@ -8,7 +8,7 @@ import { BlockView } from './BlockView'
 import { CommentsRail, hasPendingSuggestion } from './CommentsRail'
 import { Composer } from './Composer'
 import { outlineEntries, type OutlineEntry } from './outline'
-import { PAGE_HEIGHT, PAGE_PITCH, usePages } from './pages'
+import { usePages } from './pages'
 import { Ruler, VerticalRuler } from './Rulers'
 import { Tabs } from './Tabs'
 import { useFollowBottom } from './useFollowBottom'
@@ -50,7 +50,7 @@ export function Document({
   const paperRef = useRef<HTMLElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   const endRef = useRef<HTMLDivElement>(null)
-  const pages = usePages(paperRef)
+  usePages(paperRef)
   const { release } = useFollowBottom({
     scrollRef,
     contentRef,
@@ -101,13 +101,10 @@ export function Document({
         <Tabs onNew={onNew} entries={outline} onJump={jumpTo} autoCollapse={hasCards && crowded} />
         <div className="paper-col">
           <Ruler />
-          <article className="paper" ref={paperRef} style={{ minHeight: (pages - 1) * PAGE_PITCH + PAGE_HEIGHT }}>
-            {/* Print layout: the sheets are drawn behind one flow of text that usePages breaks between them. */}
-            <div className="page-sheets" aria-hidden="true">
-              {Array.from({ length: pages }, (_, index) => (
-                <div key={index} className="page-sheet" style={{ top: index * PAGE_PITCH }} />
-              ))}
-            </div>
+          {/* Static: usePages sizes it and draws its sheets without re-rendering the document. */}
+          <article className="paper" ref={paperRef}>
+            {/* Print layout: usePages draws a sheet per page here, behind one flow of text it breaks between them. */}
+            <div className="page-sheets" aria-hidden="true" />
             {snap.hasOlder ? (
               <button
                 type="button"

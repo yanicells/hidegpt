@@ -1,8 +1,16 @@
-import { useLayoutEffect, useState, type RefObject } from 'react'
+import { useLayoutEffect, type RefObject } from 'react'
 
-import { layoutPages, type Lines, type PageBreak, type PageRow, type PageUnit } from './pageLayout'
+import {
+  layoutPages,
+  PAGE_HEIGHT,
+  PAGE_PITCH,
+  type Lines,
+  type PageBreak,
+  type PageRow,
+  type PageUnit,
+} from './pageLayout'
 
-export { PAGE_HEIGHT, PAGE_PITCH } from './pageLayout'
+export { PAGE_HEIGHT } from './pageLayout'
 
 /**
  * What paginates inside a block: questions, images, callouts, each top-level paragraph,
@@ -17,21 +25,21 @@ const BLOCK_UNITS = [
 ].join(', ')
 
 /**
- * Paginates the print layout and returns how many sheets to draw. A paragraph that
+ * Paginates the print layout, sizes the paper to whole pages and draws one sheet per page
+ * into its `.page-sheets`. A paragraph that
  * crosses a page's bottom margin breaks between its lines; anything else moves to the
  * next page whole. Text edits (streaming included) are coalesced into at most one pass
  * per frame; a row that changes size on its own (it scrolled into view, an image loaded)
- * is fixed in the same frame, before it paints.
+ * is fixed in the same frame, before it paints. The page count never reaches React, so a
+ * new page re-renders nothing.
  */
-export function usePages(paperRef: RefObject<HTMLElement | null>): number {
-  const [pages, setPages] = useState(1)
+export function usePages(paperRef: RefObject<HTMLElement | null>): void {
   useLayoutEffect(() => {
     const paper = paperRef.current
     if (!paper) return
-    const paginator = new Paginator(paper, setPages)
+    const paginator = new Paginator(paper)
     return () => paginator.dispose()
   }, [paperRef])
-  return pages
 }
 
 /** A row's units as they would sit without its breaks, plus lines read so far. */
@@ -102,14 +110,17 @@ export class Paginator {
   private disposed = false
 
   private readonly paper: HTMLElement
-  private readonly onPages: (pages: number) => void
+  /** The page count the paper was last sized to. */
+  private pages = 0
+  /** Where the sheets go: static in React, so a new page adds a sheet without a render. */
+  private readonly sheets: HTMLElement | null
 
-  constructor(paper: HTMLElement, onPages: (pages: number) => void) {
+  constructor(paper: HTMLElement) {
     this.paper = paper
-    this.onPages = onPages
     // Breaks left by an earlier instance (a remount) aren't in this one's books.
     for (const el of Array.from(paper.querySelectorAll<HTMLElement>('[data-page-break], [data-page-split]')))
       clearBreak(el)
+    this.sheets = paper.querySelector<HTMLElement>(':scope > .page-sheets')
     this.width = parseFloat(getComputedStyle(paper).width)
     this.mutations = new MutationObserver((records) => this.onMutations(records))
     // Our own break writes are attributes outside the filter, so they don't retrigger this.
@@ -415,7 +426,7 @@ export class Paginator {
       else place.top += push
       shift += push
     })
-    this.onPages(layout.pages)
+    if (layout.pages !== this.pages) this.size(layout.pages)
     return wrote
   }
 
@@ -451,6 +462,22 @@ export class Paginator {
     this.moved.clear()
     this.places = new Map(rows.map((row, index) => [row, places[index]]))
     return places
+  }
+
+  /** Sizes the paper to `pages` whole pages and draws a sheet behind each, PAGE_PITCH apart. */
+  private size(pages: number) {
+    this.pages = pages
+    this.paper.style.minHeight = `${(pages - 1) * PAGE_PITCH + PAGE_HEIGHT}px`
+    const sheets = this.sheets
+    if (!sheets) return
+    // An earlier instance (a remount) may have drawn some already.
+    while (sheets.children.length > pages) sheets.lastElementChild!.remove()
+    while (sheets.children.length < pages) {
+      const sheet = document.createElement('div')
+      sheet.className = 'page-sheet'
+      sheet.style.top = `${sheets.children.length * PAGE_PITCH}px`
+      sheets.append(sheet)
+    }
   }
 
   /** Replaces a row's written breaks with `next`, touching only elements that change. Returns whether any did. */

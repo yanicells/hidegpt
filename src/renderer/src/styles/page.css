@@ -20,9 +20,9 @@
 }
 
 /*
- * The white sheets behind the text, one per page. Document.tsx draws them
- * PAGE_PITCH apart (pageLayout.ts: 1056px page + Docs' 16px gap) and pages.ts
- * sets the breaks. Each sheet's outline is a 1px #c4c7c5 edge with no blur
+ * The white sheets behind the text, one per page. pages.ts draws them
+ * PAGE_PITCH apart (pageLayout.ts: 1056px page + Docs' 16px gap), outside
+ * React, and sets the breaks. Each sheet's outline is a 1px #c4c7c5 edge with no blur
  * (--page-edge), as Docs draws it.
  */
 .page-sheets {
