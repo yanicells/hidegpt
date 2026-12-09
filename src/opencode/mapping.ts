@@ -1,5 +1,4 @@
-import { readFileSync } from 'node:fs'
-import { basename, dirname, extname } from 'node:path'
+import { dirname } from 'node:path'
 
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
@@ -18,24 +17,26 @@ import type {
   ToolPart,
 } from '@opencode-ai/sdk/v2/client'
 
-import { requestTitle, toolTitle } from '../provider/toolTitles'
-import type { Failure, FailureClass, ToolKind } from '../provider/events'
-import { failureOf } from '../provider/failure'
+import { UNTITLED_DOCUMENT } from '../main/session/present'
 import type {
-  ApprovalBlock,
-  Block,
-  CalloutBlock,
-  DocSummary,
-  ModelOption,
-  ModeOption,
-  ProjectSummary,
-  UserBlock,
-} from '../shared/model'
+  Failure,
+  FailureClass,
+  Item,
+  RequestItem,
+  RequestKind,
+  ToolItem,
+  ToolKind,
+  UserItem,
+} from '../provider/events'
+import { failureOf } from '../provider/failure'
+import { type Image, permissionBlockId, questionId } from '../provider/media'
+import type { DocSummary, ModelOption, ModeOption, ProjectSummary } from '../shared/model'
 
 /**
- * Pure mapping from OpenCode's SDK types to HideGPT's domain model: messages
- * to blocks, sessions to documents, providers to models, pending requests to
- * approval blocks. No I/O except reading an attached image or skill file.
+ * Pure mapping from OpenCode's SDK types to the canonical contract
+ * (`src/provider/events.ts`): messages to items, sessions to documents,
+ * providers to models, pending requests to request items. Items carry data
+ * only (a command, a path, an app's raw name); `present.ts` words them.
  */
 
 export type MessageWithParts = { readonly info: Message; readonly parts: ReadonlyArray<Part> }
@@ -101,7 +102,7 @@ export function toDoc(session: GlobalSession): DocSummary {
   return {
     id: session.id,
     name: title,
-    preview: title ?? 'Untitled document',
+    preview: title ?? UNTITLED_DOCUMENT,
     updatedAt: Math.floor(updated / 1000),
     cwd: session.directory,
     projectId: session.projectID === 'global' ? null : session.projectID || null,
@@ -124,7 +125,7 @@ export const joinAgentText = (texts: Iterable<string>) => [...texts].filter(Bool
 
 const SKILL_TAG = /^<skill_content name="([^"]+)">/
 
-export function userBlock(id: string, parts: ReadonlyArray<Part>): UserBlock | null {
+export function userItem(id: string, parts: ReadonlyArray<Part>): UserItem | null {
   const images: string[] = []
   const skills: string[] = []
   for (const part of parts) {
@@ -197,43 +198,96 @@ function readOutput(output: string): string {
 /** A subtask's description, cut short like a Claude card's preview. */
 const clip = (text: string) => (text.length > 200 ? `${text.slice(0, 199).trimEnd()}…` : text)
 
+/** How much of a step's output the page keeps. */
+const MAX_OUTPUT = 2_000
+
+/** The first non-empty string among `keys` of a tool's input. */
+function inputString(input: Readonly<Record<string, unknown>>, ...keys: ReadonlyArray<string>): string | null {
+  for (const key of keys) {
+    const value = input[key]
+    if (typeof value === 'string' && value.trim()) return value
+  }
+  return null
+}
+
 /**
- * A tool part as a callout, or null for a tool the page does not show. A pending or
- * running step says so and shows nothing yet; a finished one shows its output, and a
- * failed one says so, never with the tool's own error text.
+ * OpenCode's shell tool reports a command that exits non-zero as completed; its exit code says it failed.
+ * Adapted from T3 Code (packages/provider-opencode/src/server/toolItems.ts, openCodeCommandFailed) at commit 5c6f2f12.
+ * Copyright (c) 2026 T3 Tools Inc. MIT License; see THIRD_PARTY_NOTICES.md.
  */
-export function toolCallout(part: ToolPart): CalloutBlock | null {
+function commandFailed(metadata: Readonly<Record<string, unknown>>): boolean {
+  const exit = metadata['exit'] ?? metadata['exitCode']
+  return typeof exit === 'number' && Number.isFinite(exit) && exit !== 0
+}
+
+/**
+ * A tool part as a typed tool item, or null for a tool the page does not show. The item
+ * carries data only: the command, a subtask's short description, a connected app's raw
+ * names, what it printed. A pending or running step has no output yet, and a failed one
+ * never keeps the tool's own error text.
+ * Adapted from T3 Code (packages/provider-opencode/src/server/toolItems.ts, openCodeToolTurnItem) at commit 5c6f2f12.
+ * Copyright (c) 2026 T3 Tools Inc. MIT License; see THIRD_PARTY_NOTICES.md.
+ */
+export function toolItem(part: ToolPart): ToolItem | null {
   const kind = toolKind(part.tool)
   if (!kind) return null
   const state = part.state
-  const status = state.status === 'completed' ? 'completed' : state.status === 'error' ? 'failed' : 'running'
-  const title = toolTitle(kind, status, part.tool)
-  // A subtask shows its short description, never its brief or its report (which carries
-  // OpenCode's `<task_metadata>` session id), as on Claude.
-  if (kind === 'subagent') {
-    const description = state.input.description
-    return { kind: 'callout', id: part.id, title, body: typeof description === 'string' ? clip(description) : '' }
+  const failed =
+    state.status === 'error' || (state.status === 'completed' && kind === 'command' && commandFailed(state.metadata))
+  const status = failed ? 'failed' : state.status === 'completed' ? 'completed' : 'running'
+  const item = (subject: string | null, output = '', name?: string): ToolItem => ({
+    kind: 'tool',
+    id: part.id,
+    tool: kind,
+    status,
+    subject,
+    output: output.slice(0, MAX_OUTPUT),
+    ...(name === undefined ? {} : { name }),
+  })
+  const output = state.status === 'completed' ? state.output : ''
+  switch (kind) {
+    // A subtask shows its short description, never its brief or its report (which carries
+    // OpenCode's `<task_metadata>` session id), as on Claude.
+    case 'subagent': {
+      const description = inputString(state.input, 'description')
+      return item(description === null ? null : clip(description))
+    }
+    case 'mcp_tool': {
+      const { app, tool } = appAndTool(part.tool)
+      return item(app, '', tool)
+    }
+    case 'command':
+      return item(inputString(state.input, 'command', 'cmd'), output)
+    case 'file_read':
+      return item(null, readOutput(output))
+    default:
+      return item(null, output)
   }
-  const output = state.status !== 'completed' ? '' : kind === 'file_read' ? readOutput(state.output) : state.output
-  return { kind: 'callout', id: part.id, title, body: output.slice(0, 2000) }
 }
 
-export function blocksFromMessages(messages: ReadonlyArray<MessageWithParts>): Block[] {
-  const blocks: Block[] = []
+/** A connected app's tool name, `{server}_{tool}` (or `mcp__server__tool`), as its raw app and tool. */
+function appAndTool(name: string): { readonly app: string; readonly tool: string } {
+  const match = /^mcp__(.+?)__(.+)$/.exec(name) ?? /^([^_]+)_(.+)$/.exec(name)
+  return { app: match?.[1] ?? name, tool: match?.[2] ?? '' }
+}
+
+/** A session's messages as items: user messages, the visible answer text, then each shown step. */
+export function itemsFromMessages(messages: ReadonlyArray<MessageWithParts>): Item[] {
+  const items: Item[] = []
   for (const message of messages) {
     if (message.info.role === 'user') {
-      const block = userBlock(message.info.id, message.parts)
-      if (block) blocks.push(block)
+      const item = userItem(message.info.id, message.parts)
+      if (item) items.push(item)
       continue
     }
     const text = messageText(message.parts, '\n\n')
-    if (text) blocks.push({ kind: 'agent', id: message.info.id, text })
+    if (text) items.push({ kind: 'assistant', id: message.info.id, text, phase: 'final' })
     for (const part of message.parts) {
-      const callout = part.type === 'tool' ? toolCallout(part) : null
-      if (callout) blocks.push(callout)
+      const tool = part.type === 'tool' ? toolItem(part) : null
+      if (tool) items.push(tool)
     }
   }
-  return blocks
+  return items
 }
 
 /**
@@ -249,53 +303,58 @@ export const namedTitle = (title: string | undefined): string | null => {
 }
 
 /** The session's title; never its first message, which reads as what was asked. */
-export const sessionTitle = (title: string | undefined): string => namedTitle(title) ?? 'Untitled document'
-
-export const permissionBlockId = (requestId: string) => `approval-${requestId}`
+export const sessionTitle = (title: string | undefined): string => namedTitle(title) ?? UNTITLED_DOCUMENT
 
 /**
- * The kind of step an OpenCode permission asks for, so its card asks in the same
- * words as a Claude one (`requestTitle`); never the permission's own name.
- * Adapted from T3 Code (packages/provider-opencode/src/server/adapter.ts, openCodePermissionRequestKind)
- * at commit 5c6f2f12.
+ * The kind of request an OpenCode permission is, so its card reads like any other
+ * provider's: a command quotes itself, an edit says it changes files, a read or a
+ * web lookup asks for access to what it names, and anything else asks to go on.
+ * Never the permission's own name. Adapted from T3 Code
+ * (packages/provider-opencode/src/server/adapter.ts, openCodePermissionRequestKind) at commit 5c6f2f12.
  * Copyright (c) 2026 T3 Tools Inc. MIT License; see THIRD_PARTY_NOTICES.md.
  */
-function permissionKind(permission: string): ToolKind {
+function permissionKind(permission: string): RequestKind {
   const normalized = permission.toLowerCase()
-  if (['edit', 'write', 'patch', 'apply_patch'].includes(normalized)) return 'file_change'
-  if (['read', 'glob', 'grep', 'list', 'lsp', 'external_directory'].includes(normalized)) return 'file_read'
   if (normalized === 'bash') return 'command'
-  if (normalized === 'webfetch' || normalized === 'websearch' || normalized === 'codesearch') return 'web_search'
-  return 'other'
+  if (['edit', 'write', 'patch', 'apply_patch', 'multiedit'].includes(normalized)) return 'file_change'
+  if (
+    ['read', 'glob', 'grep', 'list', 'lsp', 'external_directory', 'webfetch', 'websearch', 'codesearch'].includes(
+      normalized,
+    )
+  )
+    return 'permissions'
+  return 'tool_access'
 }
 
-/** A permission the server asks for, as a suggestion card that quotes what it would touch. */
-export function permissionBlock(request: PermissionRequest): ApprovalBlock {
+/**
+ * A permission the server asks for, as a request item. Its subject is what it would
+ * touch (the command, the paths, the address), as data; the permission's name is kept
+ * only in `detail`, for the log.
+ */
+export function permissionRequest(request: PermissionRequest): RequestItem {
+  const kind = permissionKind(request.permission)
+  const subject = request.patterns.join(', ')
   return {
-    kind: 'approval',
+    kind: 'request',
     id: permissionBlockId(request.id),
-    suggestion: 'add',
-    title: requestTitle(permissionKind(request.permission)),
-    body: request.patterns.join(', '),
+    request: kind,
+    status: 'pending',
+    subject: kind === 'tool_access' || !subject ? null : subject,
+    detail: request.permission,
     fields: [],
     questions: [],
-    resolved: null,
   }
 }
 
-export const questionId = (index: number) => `q${index}`
-
-export function questionBlock(request: QuestionRequest): ApprovalBlock {
+/** A question the server asks, as a request item; the card asks each question in its own words. */
+export function questionRequest(request: QuestionRequest): RequestItem {
   return {
-    kind: 'approval',
+    kind: 'request',
     id: permissionBlockId(request.id),
-    suggestion: 'question',
-    title: 'Needs your reply',
-    body:
-      request.questions
-        .map((question) => question.question)
-        .filter(Boolean)
-        .join('\n') || 'Continue?',
+    request: 'user_input',
+    status: 'pending',
+    subject: null,
+    detail: '',
     fields: [],
     questions: request.questions.map((question, index) => ({
       id: questionId(index),
@@ -303,7 +362,6 @@ export function questionBlock(request: QuestionRequest): ApprovalBlock {
       options: question.options.map((option) => option.label),
       allowText: question.options.length === 0 || question.custom !== false,
     })),
-    resolved: null,
   }
 }
 
@@ -321,22 +379,13 @@ export function skillPart(skill: { name: string; location: string; content: stri
   }
 }
 
-const IMAGE_TYPES: Record<string, string> = {
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.gif': 'image/gif',
-  '.webp': 'image/webp',
-}
-
-/** Inlines a saved image as a data URL so the server needs no file access. */
-export function imagePart(path: string): FilePartInput {
-  const mime = IMAGE_TYPES[extname(path).toLowerCase()] ?? 'image/png'
+/** An attached image inlined as a data URL, so the server needs no file access. */
+export function imagePart(image: Image): FilePartInput {
   return {
     type: 'file',
-    mime,
-    filename: basename(path),
-    url: `data:${mime};base64,${readFileSync(path).toString('base64')}`,
+    mime: image.mime,
+    filename: image.name,
+    url: `data:${image.mime};base64,${Buffer.from(image.data).toString('base64')}`,
   }
 }
 
@@ -344,6 +393,7 @@ export function imagePart(path: string): FilePartInput {
 const ProviderErrorData = Schema.Struct({
   message: Schema.optionalKey(Schema.String),
   statusCode: Schema.optionalKey(Schema.Number),
+  isRetryable: Schema.optionalKey(Schema.Boolean),
   responseBody: Schema.optionalKey(Schema.String),
 })
 const decodeProviderErrorData = Schema.decodeUnknownOption(ProviderErrorData)
@@ -388,6 +438,15 @@ function providerFailureClass(error: ProviderErrorPayload): FailureClass {
   return 'unknown'
 }
 
-/** Why a session failed: a class Docs words itself, with the provider's text (redacted) for the log. */
-export const providerFailure = (error: ProviderErrorPayload): Failure =>
-  failureOf(providerFailureClass(error), readableProviderError(error))
+/**
+ * Why a session failed: a class Docs words itself, with the provider's text (redacted) for the
+ * log. Whether to retry is the provider's own answer when it gives one (`data.isRetryable`).
+ */
+export function providerFailure(error: ProviderErrorPayload): Failure {
+  const failure = failureOf(providerFailureClass(error), readableProviderError(error))
+  const retryable = errorData(error).isRetryable
+  return retryable === undefined ? failure : { ...failure, retryable }
+}
+
+/** OpenCode compacts on its own after this error and carries on; the turn fails only if it idles uncompacted. */
+export const isContextOverflow = (error: ProviderErrorPayload): boolean => error?.name === 'ContextOverflowError'

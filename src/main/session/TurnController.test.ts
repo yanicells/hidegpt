@@ -70,7 +70,7 @@ describe('TurnController: Stop with no live session', () => {
     return Effect.gen(function* () {
       const { state, turns } = yield* disconnected(true)
       const error = yield* Effect.flip(turns.interrupt({ op: 'interrupt', ...doc }))
-      expect(error).toMatchObject({ _tag: 'CommandRejectedError', message: TurnController.STOP_FAILED })
+      expect(error).toMatchObject({ _tag: 'CommandRejectedError', reason: 'stop_failed' })
       expect(logged).toEqual([
         {
           message: ['Stop refused'],

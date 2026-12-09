@@ -17,8 +17,8 @@ import type { ProviderAdapter, ProviderSession } from './ProviderAdapter'
  * as the manager sees it (through `fromLegacy`, which must keep exactly the methods it got).
  */
 const ADAPTERS: ReadonlyArray<ProviderAdapter> = [
-  fromLegacy(CodexAdapter.make(makeFakeCodex().connect)),
-  fromLegacy(OpenCodeAdapter.make(makeFakeOpenCode().connect)),
+  CodexAdapter.make(makeFakeCodex().connect),
+  OpenCodeAdapter.make(makeFakeOpenCode().connect),
   fromLegacy(ClaudeAdapter.make(() => Promise.resolve(makeFakeClaude().sdk))),
 ]
 

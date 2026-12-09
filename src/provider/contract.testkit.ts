@@ -8,11 +8,12 @@ import type * as Scope from 'effect/Scope'
 import * as Stream from 'effect/Stream'
 import * as TestClock from 'effect/testing/TestClock'
 
+import { presentError } from '../main/session/present'
 import * as S from '../main/session/state'
 import type { ApprovalReply, Block, ProviderId } from '../shared/model'
 import { stealthViolations } from '../shared/stealth'
 import { contractViolations, expectGap, failureMessage, judge, type KnownGap } from './contract.checks'
-import { bannerMessage, type ProviderError } from './errors'
+import type { ProviderError } from './errors'
 import type { FailureClass, ThreadEvent, TurnId } from './events'
 import {
   isThreadEvent,
@@ -41,23 +42,10 @@ import {
  * sentence of a failed send, reply or Stop, recorded as app.ts records it). Not covered here, so
  * text that only reaches these is unchecked:
  * - the sidebar's document titles, and the model and server lists;
- * - sentences an adapter writes for a refusal no scenario scripts: Claude's 10 s timeout on
- *   switching effort (`applyFlagSettings`; the model switch's is tested), "Claude is still
- *   answering…" and "Claude Code stopped…" (a send that crosses a running turn or a closed
- *   process), "Codex sent an unexpected reply to …", and "OpenCode did not take that answer".
- *   Each names the provider. Owner: STL-1;
- * - OpenCode's lost update stream: `streamLost` puts "OpenCode closed its update stream" (or
- *   "… updates failed", "… stopped sending updates", "Docs could not subscribe to OpenCode
- *   updates") inside the crash banner. Owner: ARCH-4c / STL-1;
- * - connecting: `BinaryMissingError` ("Codex is not installed (Docs could not run “codex”)…"),
- *   `NotLoggedInError`'s hints ("Run `claude` in a terminal…", "`opencode auth login`", OpenCode's
- *   "has no model providers set up"), `ProviderNotReadyError`'s default ("… is not connected
- *   yet."), ProcessSupervisor's "Docs could not start Claude: …" and ProviderRegistry's "Docs
- *   could not load Codex.". Owner: STL-1;
- * - the session manager's background work, which puts `error.message` on the banner when
- *   reopening a document, listing documents, or loading the catalog fails, or when opening one
- *   does (ProviderSessionManager.ts `setError` and `openThread`), including Claude's "Claude
- *   could not find that document.". Owner: the errors cleanup.
+ * - a refusal, a connect failure or a failed background load that no scenario scripts. None of
+ *   these can carry provider text to the page: the banner words every tagged error by its tag
+ *   and `reason` (`presentError` in `src/main/session/present.ts`), never by its `message`, and
+ *   `present.test.ts` puts every sentence there through the stealth gate.
  *
  * The fakes are hand-written, so this proves the adapters agree with each
  * other and with our reading of each protocol. Only recorded fixtures prove
@@ -83,6 +71,7 @@ export const SCENARIOS = [
   'subagent_outlives_stop',
   'provider_notice',
   'terminal_once',
+  'duplicate_terminal',
   'passthrough_tools',
   'passthrough_requests',
   'passthrough_notices',
@@ -312,7 +301,7 @@ const open = (driver: ContractDriver) =>
       Effect.tapError((error) =>
         Effect.sync(() => {
           exited = true
-          record('banner', error.message)
+          record('banner', presentError(error))
         }),
       ),
       Effect.ignore,
@@ -321,7 +310,7 @@ const open = (driver: ContractDriver) =>
 
     /** As app.ts does: a command that fails puts its sentence on the banner. */
     const command = <A>(effect: Effect.Effect<A, ProviderError>) =>
-      effect.pipe(Effect.tapError((error) => Effect.sync(() => record('banner', bannerMessage(error)))))
+      effect.pipe(Effect.tapError((error) => Effect.sync(() => record('banner', presentError(error)))))
     const thread = () =>
       events.filter((event): event is ThreadEvent => isThreadEvent(event) && event.threadId === threadId)
     const run: Run = {
@@ -704,6 +693,23 @@ const SCENARIO_BODIES: Record<ScenarioName, Scenario> = {
         [completed.turnId, 'completed'],
         [stopped, 'interrupted'],
         [failed, 'failed'],
+      ])
+    }),
+
+  // A provider may report one turn's end more than once (OpenCode sends an error, then idles), and
+  // a repeat can land after the turn ended. The turn ends once, and the repeat ends nothing else.
+  duplicate_terminal: (run) =>
+    Effect.gen(function* () {
+      const failed = yield* begin(run, 'First')
+      yield* run.script.fail('provider_error')
+      yield* awaitEnd(run, failed)
+      yield* run.script.foreignTerminal
+      yield* settle
+      const next = yield* answeredTurn(run, 'Second', 'Done.')
+      const ended = run.thread().filter((event): event is Ended => event.type === 'turn.ended')
+      expect(ended.map((event) => [event.turnId, event.status])).toEqual([
+        [failed, 'failed'],
+        [next.turnId, 'completed'],
       ])
     }),
 

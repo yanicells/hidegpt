@@ -11,7 +11,7 @@ import * as Ref from 'effect/Ref'
 import * as Schema from 'effect/Schema'
 import * as Stream from 'effect/Stream'
 
-import type { LegacyAdapterEvent as AdapterEvent } from '../provider/legacyEvents'
+import type { AdapterEvent } from '../provider/ProviderAdapter'
 import { readTranscript, type ReplayEntry, type ReplayTranscript } from '../provider/replayFixture'
 import { type ReplayScenario, SETTINGS, type TurnResult } from '../provider/replayScenario'
 import * as CodexClient from '../vendor/effect-codex-app-server/client.ts'
@@ -29,19 +29,33 @@ import { approval, library, stop, turn } from './replayScenarios'
 
 const fixture = (name: string) => new URL(`./fixtures/${name}.ndjson`, import.meta.url).pathname
 
+type InitializeFrame = { params: { clientInfo: Record<string, unknown>; capabilities: Record<string, unknown> } }
+
+/** The recorded `initialize` frames of a transcript. */
+const initializeFrames = (transcript: ReplayTranscript) =>
+  transcript.entries.flatMap((entry) =>
+    entry.type === 'expect_outbound' && entry.label === 'initialize' ? [entry.frame as InitializeFrame] : [],
+  )
+
+/** Today's capabilities as they were before the notification opt-outs, which the recordings predate. */
+const { optOutNotificationMethods, ...capabilitiesBeforeOptOut } = CodexAdapter.CLIENT_CAPABILITIES
+
 /**
- * A recording's `initialize` carries the app version it was recorded at. Swap in today's version so a
- * version bump doesn't fail every replay; the client name is still compared as recorded.
+ * A recording's `initialize` carries the app version it was recorded at, and predates the
+ * notification opt-outs. Swap in today's version and add the opt-outs, so neither fails every
+ * replay; the client name and every other capability are still compared as recorded.
  */
 const atCurrentVersion = (transcript: ReplayTranscript): ReplayTranscript => ({
   ...transcript,
   entries: transcript.entries.map((entry) => {
     if (entry.type !== 'expect_outbound' || entry.label !== 'initialize') return entry
-    const frame = entry.frame as { params: { clientInfo: Record<string, unknown> } }
-    return {
-      ...entry,
-      frame: { ...frame, params: { ...frame.params, clientInfo: { ...frame.params.clientInfo, version } } },
+    const frame = entry.frame as InitializeFrame
+    const params = {
+      ...frame.params,
+      clientInfo: { ...frame.params.clientInfo, version },
+      capabilities: { ...frame.params.capabilities, optOutNotificationMethods },
     }
+    return { ...entry, frame: { ...frame, params } }
   }),
 })
 const WORKSPACE = '/tmp/replay-workspace'
@@ -74,10 +88,10 @@ const initializeFrame = (transcript: CodexReplay.CodexAppServerReplayTranscript)
 
 const approvalIds = (events: ReadonlyArray<AdapterEvent>) =>
   new Set(
-    events.flatMap((event) => (event.type === 'block' && event.block.kind === 'approval' ? [event.block.id] : [])),
+    events.flatMap((event) => (event.type === 'item.upserted' && event.item.kind === 'request' ? [event.item.id] : [])),
   )
 const userTexts = (result: TurnResult) =>
-  result.opened.blocks.flatMap((block) => (block.kind === 'user' ? [block.text] : []))
+  result.opened.items.flatMap((item) => (item.kind === 'user' ? [item.text] : []))
 
 /** Runs a scenario over a recording, as the recorder ran it against Codex. */
 const runScenario = <A>(name: string, scenario: ReplayScenario<A>) =>
@@ -108,7 +122,7 @@ describe('CodexAdapter replay', () => {
       expect(result.catalog.modes.map((mode) => mode.id)).not.toContain('Plan')
       expect(result.docs._tag === 'Some' && result.docs.value).toEqual([])
       expect(result.created.cwd).toBe(WORKSPACE)
-      expect(result.created.blocks).toEqual([])
+      expect(result.created.items).toEqual([])
       // Codex writes no transcript before the first turn; the adapter passes its error through.
       expect(result.resumed._tag === 'Failure' && Cause.squash(result.resumed.cause)).toMatchObject({
         _tag: 'ProviderRequestError',
@@ -143,10 +157,10 @@ describe('CodexAdapter replay', () => {
     )
   }
   recorded('turn', turn, (result, events) => {
-    expect(result.ended.filter((ended) => ended.error)).toEqual([])
-    expect(events.some((event) => event.type === 'text' && event.delta)).toBe(true)
+    expect(result.ended.filter((ended) => ended.failure)).toEqual([])
+    expect(events.some((event) => event.type === 'item.delta' && event.delta)).toBe(true)
     expect(userTexts(result)).toEqual(turn.prompts)
-    expect(result.opened.blocks.filter((block) => block.kind === 'agent' && block.text)).toHaveLength(
+    expect(result.opened.items.filter((item) => item.kind === 'assistant' && item.text)).toHaveLength(
       turn.prompts.length,
     )
   })
@@ -172,7 +186,12 @@ describe('CodexAdapter replay', () => {
 
       // The thread is loaded, so a send goes straight to turn/start.
       const sent = yield* Effect.exit(
-        session.send(created.threadId, { text: 'Hi', images: [], skill: null, clientId: 'local-1' }, SETTINGS),
+        session.send(
+          created.threadId,
+          'turn-1',
+          { text: 'Hi', images: [], skill: null, clientId: 'local-1' },
+          SETTINGS,
+        ),
       )
       expect(sent._tag).toBe('Failure')
       expect(String(sent._tag === 'Failure' && sent.cause)).toContain('HIDEGPT_RECORD_TURNS=1')
@@ -185,6 +204,15 @@ describe('CodexAdapter replay', () => {
       expect(entries.at(-1)).toMatchObject({ type: 'emit_inbound', label: 'thread/start' })
     }),
   )
+
+  // The loader adds only the opt-outs, so any other capability change (experimentalApi) fails here.
+  it('every recording asks for the capabilities Docs asks for today, before the opt-outs', () => {
+    const recorded = readdirSync(new URL('./fixtures/', import.meta.url))
+      .filter((file) => file.endsWith('.ndjson'))
+      .flatMap((file) => initializeFrames(readTranscript(fixture(file.slice(0, -'.ndjson'.length)))))
+    expect(recorded.length).toBeGreaterThan(0)
+    for (const frame of recorded) expect(frame.params.capabilities).toEqual(capabilitiesBeforeOptOut)
+  })
 
   // Like T3's ProviderReplayFixtures: a recorded fixture that no test replays would pass unseen.
   it('replays every fixture in the folder', () => {

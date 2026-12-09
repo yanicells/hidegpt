@@ -33,6 +33,7 @@ import {
   ProviderRequestError,
   ProviderTimeoutError,
   type ProviderError,
+  type Rejection,
 } from '../provider/errors'
 import type { ProcessSupervisor } from '../provider/ProcessSupervisor'
 import type { TurnInput, TurnSettings } from '../provider/ProviderAdapter'
@@ -117,7 +118,9 @@ const request = <A>(operation: string, run: () => Promise<A>, seconds = DEFAULT_
     }),
   )
 
-const rejected = (operation: string, detail: string) => new ProviderRequestError({ provider, operation, detail })
+/** A request refused here, before the SDK sees it; the page words it by `reason`. */
+const rejected = (operation: string, reason: Rejection) =>
+  new ProviderRequestError({ provider, operation, detail: reason, reason })
 
 /** A prompt that never yields, so a probe starts Claude Code without sending anything to the model. */
 // oxlint-disable-next-line require-yield -- it must never yield
@@ -506,7 +509,7 @@ export function make(
             const prompt = input.skill ? `/${input.skill.name} ${input.text}`.trim() : input.text
             return [...pictures, ...(prompt ? [{ type: 'text' as const, text: prompt }] : [])]
           },
-          catch: () => rejected('send', 'Docs could not read an attached file.'),
+          catch: () => rejected('send', 'attachment_unreadable'),
         })
 
       const pageOf = (blocks: ReadonlyArray<Block>, end: number) => {
@@ -580,7 +583,7 @@ export function make(
             )
             // A document created here has no transcript until its first message.
             if (!info && !blocks.length && known?.saved !== false) {
-              return yield* Effect.fail(rejected('getSessionInfo', 'Claude could not find that document.'))
+              return yield* Effect.fail(rejected('getSessionInfo', 'document_missing'))
             }
             const thread = infoOf(threadId)
             thread.cwd = info?.cwd || thread.cwd
@@ -626,8 +629,7 @@ export function make(
           Effect.gen(function* () {
             const content = yield* userContent(input)
             const running = lives.get(threadId)
-            if (running?.turn)
-              return yield* Effect.fail(rejected('send', 'Claude is still answering. Wait for it, or stop it first.'))
+            if (running?.turn) return yield* Effect.fail(rejected('send', 'busy'))
             const live = running && !running.settled ? running : yield* startLive(threadId, settings)
             if (live === running) yield* applySettings(live, settings)
             live.turn = true
@@ -640,7 +642,7 @@ export function make(
             })
             if (!queued) {
               live.turn = false
-              return yield* Effect.fail(rejected('send', 'Claude Code stopped. Send your message again to continue.'))
+              return yield* Effect.fail(rejected('send', 'session_ended'))
             }
             yield* emit({ type: 'turnStarted', threadId })
           }),
@@ -675,8 +677,7 @@ export function make(
         respond: (_threadId, approvalId, reply) =>
           Effect.gen(function* () {
             const pending = approvals.get(approvalId)
-            if (!pending)
-              return yield* Effect.fail(rejected('respond', 'This request is no longer waiting for an answer.'))
+            if (!pending) return yield* Effect.fail(rejected('respond', 'request_gone'))
             const result: PermissionResult = pending.questions
               ? reply.accept
                 ? questionAnswers(pending.input, pending.questions, reply.answers)

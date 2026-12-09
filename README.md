@@ -219,16 +219,17 @@ paper, ruler, Markdown, and Electron window styles remain in the area stylesheet
 
 [T3 Code](https://github.com/pingdotgg/t3code) is a major inspiration for
 HideGPT's architecture and the source of reused code. The Effect client for
-`codex app-server` in `src/vendor/effect-codex-app-server/` is vendored from
-T3 Code, and the provider adapters, session manager, process supervision, and
-replay tests follow its patterns, as do smaller pieces of the OpenCode and Claude
-adapters (each marked in place). In the window, the cached Markdown renderer and
-streaming block splitter come from T3 Code's web app, the store's selectors
-follow its thread-detail state, the font menu adds its faces the way T3's
-terminal adds its symbols font, and the document's shortcut matching and
-right-click menu follow its keybinding matcher and context-menu handler, and a chunk that
-fails to load reloads the window once, as its chunk reload guard does. The tooling follows T3 Code too: the oxlint rules,
-Effect diagnostics, knip config, CI workflow, pre-commit checks, and VS Code setup are adapted
-from its setup.
-T3 Code is MIT licensed, Copyright (c) 2026
-T3 Tools Inc.; the full notice is in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+`codex app-server` in `src/vendor/effect-codex-app-server/` is vendored from T3
+Code, and the provider adapters, the shared turn tracker and send/Stop gate,
+session manager, process supervision, and replay tests follow its patterns, as
+do smaller pieces of the OpenCode and Claude adapters (each marked in place), such
+as OpenCode's prompt admission and its image allow-list. In the window, the cached
+Markdown renderer and streaming block splitter come from T3 Code's web app, the
+store's selectors follow its thread-detail state, the font menu adds its faces the
+way T3's terminal adds its symbols font, the document's shortcut matching and
+right-click menu follow its keybinding matcher and context-menu handler, and a
+chunk that fails to load reloads the window once, as its chunk reload guard does.
+The tooling follows T3 Code too: the oxlint rules, Effect diagnostics, knip config,
+CI workflow, pre-commit checks, and VS Code setup are adapted from its setup. T3
+Code is MIT licensed, Copyright (c) 2026 T3 Tools Inc.; the full notice is in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

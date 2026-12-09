@@ -1,10 +1,12 @@
 import { CAPABILITIES, HOME, NO_BLOCKS } from '../../shared/model'
 import { accountAddress } from '../../shared/labels'
 import type { AccountSummary, DocSummary, ProviderId, Route, Skill, Snapshot } from '../../shared/model'
+import type { FailureReport } from '../../provider/DefectReport'
 import type { Item, ThreadEvent, TurnId } from '../../provider/events'
 import { EMPTY_CATALOG, type Catalog, type OpenedThread, type TurnSettings } from '../../provider/ProviderAdapter'
 import { appendDelta, clearRetrying, expireRequests, isOpenRequest, openRequests, upsertItem } from './items'
-import { presentFailure, presentItems } from './present'
+import { splitReport } from '../../shared/report'
+import { presentFailure, presentItems, presentReport, presentTitle } from './present'
 
 /**
  * The session manager's state as plain immutable data, plus the pure
@@ -50,6 +52,11 @@ export type Library = {
   readonly id: ProviderId
   readonly status: Snapshot['status']
   readonly error: string | null
+  /**
+   * Why connecting failed, while `status` is 'error'. A command that waits on the library reads
+   * this, never `error`, which an adapter's notice can also set.
+   */
+  readonly connectFailure: FailureReport | null
   readonly loginUrl: string | null
   readonly catalog: Catalog
   readonly docs: ReadonlyArray<DocSummary>
@@ -76,6 +83,7 @@ const library = (id: ProviderId, cwd: string): Library => ({
   id,
   status: 'connecting',
   error: null,
+  connectFailure: null,
   loginUrl: null,
   catalog: EMPTY_CATALOG,
   docs: [],
@@ -153,7 +161,7 @@ export function toSnapshot(state: State): Snapshot {
     mcpServers: lib.catalog.tools,
     skills: lib.skills,
     route: lib.route,
-    title: runtime?.title ?? 'Docs',
+    title: runtime ? presentTitle(runtime.title) : 'Docs',
     blocks: runtime ? presentItems(runtime.items) : NO_BLOCKS,
     streaming: Boolean(runtime?.turn),
     stopping: runtime?.turn?.phase === 'stopping',
@@ -205,6 +213,18 @@ const startedTurn = (turn: OpenTurn | null, turnId: TurnId): OpenTurn | null => 
   if (!turn) return { id: turnId, phase: 'running' }
   if (turn.id !== turnId) return turn
   return turn.phase === 'starting' ? { ...turn, phase: 'running' } : turn
+}
+
+/**
+ * What a command waiting on this library says: the connect failure's sentence and the id it
+ * was logged under, while the library is in error. Never `error`, which an adapter's notice
+ * can set; without a connect failure the command reads as "still connecting".
+ */
+export function notReadyDetail(lib: Library): { readonly detail: string | null; readonly reportId?: string } {
+  const failure = lib.status === 'error' ? lib.connectFailure : null
+  if (!failure) return { detail: null }
+  const { sentence } = splitReport(presentReport(failure, 'connect'))
+  return failure.reportId ? { detail: sentence, reportId: failure.reportId } : { detail: sentence }
 }
 
 /** Folds one provider event into the thread it names. Threads with no runtime are ignored here. */

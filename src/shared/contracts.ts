@@ -137,6 +137,8 @@ export const ApprovalBlock = Schema.Struct({
   resolved: Schema.NullOr(Schema.Literals(['accepted', 'skipped'])),
   /** A reply is on its way to the provider. */
   pending: Schema.optionalKey(Schema.Boolean),
+  /** A plan to review before the provider acts on it; its card shows only Docs' plan question. */
+  plan: Schema.optionalKey(Schema.Boolean),
 })
 export type ApprovalBlock = typeof ApprovalBlock.Type
 
@@ -354,7 +356,7 @@ export const IpcInvoke = {
     channel: INVOKE_CHANNELS.dispatch,
     payload: Command,
     result: CommandResult,
-    invalid: { ok: false, error: 'Docs could not read that request.' },
+    invalid: { ok: false, error: 'Docs couldn’t read that request.' },
   }),
   pickDirectory: invokeSpec({
     channel: INVOKE_CHANNELS.pickDirectory,
@@ -366,7 +368,7 @@ export const IpcInvoke = {
     channel: INVOKE_CHANNELS.saveImage,
     payload: SaveImageRequest,
     result: SaveImageResult,
-    invalid: { ok: false, error: 'Docs could not read that image.' },
+    invalid: { ok: false, error: 'Docs couldn’t read that image.' },
   }),
 } satisfies ChannelRows<typeof INVOKE_CHANNELS>
 
