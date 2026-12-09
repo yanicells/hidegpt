@@ -21,12 +21,12 @@
   vertical-align: text-bottom;
 }
 
-/* A pending suggestion is waiting on you, not writing, so no cursor runs on after it. */
-.doc-block:has(> .suggestion-row) + .pending {
-  display: none;
-}
-
-/* The page's own "Type @ to insert" waits until the answer is in. */
-.paper:has(.streaming, .pending .caret) .composer::placeholder {
+/*
+ * The page's own "Type @ to insert" waits until the answer is in. A class from
+ * Composer's `streaming` prop, not a :has() over the paper, which restyled the
+ * whole document on every key and every streamed line. (A pending suggestion
+ * gets no cursor after it: PendingCaret in BlockView.tsx skips it.)
+ */
+.composer.answering::placeholder {
   color: transparent;
 }

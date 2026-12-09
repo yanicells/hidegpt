@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { cn } from '../ui/cn'
 import { MIcon } from '../ui/MaterialIcon'
@@ -23,18 +23,27 @@ type TabsProps = {
   entries: ReadonlyArray<OutlineEntry>
   onNew: () => void
   onJump: (entry: OutlineEntry) => void
-  /**
-   * Show the collapsed button while the comments rail needs the room
-   * (Document.tsx), without changing whether the person has the panel open:
-   * their choice comes back when this turns false. Showing the panel by hand
-   * keeps it open until this turns false.
-   */
-  autoCollapse?: boolean
+  /** Whether the panel shows, and its Show and Hide buttons: `useTabsPanel` in the page that holds it. */
+  panel: TabsPanel
 }
 
-export const Tabs = memo(function Tabs({ entries, onNew, onJump, autoCollapse = false }: TabsProps) {
-  const panelRef = useRef<HTMLElement>(null)
-  const [pinned, setPinned] = useState<string | null>(null)
+/** The tabs panel's open state, held by the page so `.workspace` can carry it as a class. */
+export type TabsPanel = { shown: boolean; show: () => void; hide: () => void }
+
+/**
+ * Whether the tabs panel shows. It lives in the page around the panel, which
+ * sets `tabs-collapsed` on `.workspace` from `shown` (workspace.css narrows the
+ * panel's column with it): a class instead of `.workspace:has(.tabs.collapsed)`,
+ * which restyled the whole document on every key. T3 Code's sidebar does the
+ * same, holding its state above the sidebar and writing it on the wrapper
+ * (apps/web/src/components/ui/sidebar.tsx, `data-sidebar-state`).
+ *
+ * `autoCollapse` folds the panel while the comments rail needs the room
+ * (Document.tsx), without changing whether the person has it open: their
+ * choice comes back when it turns false. Showing the panel by hand keeps it
+ * open until it turns false. Narrow windows start collapsed.
+ */
+export function useTabsPanel(autoCollapse = false): TabsPanel {
   const [open, setOpen] = useState(() => !window.matchMedia?.(NARROW).matches)
   // Opened by hand while auto-collapsed; forgotten each time autoCollapse changes (reset during render).
   const [peek, setPeek] = useState(false)
@@ -43,7 +52,34 @@ export const Tabs = memo(function Tabs({ entries, onNew, onJump, autoCollapse = 
     setWasAuto(autoCollapse)
     setPeek(false)
   }
+  useEffect(() => {
+    const query = window.matchMedia?.(NARROW)
+    if (!query) return
+    const onChange = () => setOpen(!query.matches)
+    query.addEventListener('change', onChange)
+    return () => query.removeEventListener('change', onChange)
+  }, [])
   const shown = open && (!autoCollapse || peek)
+  return useMemo(
+    () => ({
+      shown,
+      show: () => {
+        setOpen(true)
+        setPeek(true)
+      },
+      hide: () => {
+        setOpen(false)
+        setPeek(false)
+      },
+    }),
+    [shown],
+  )
+}
+
+export const Tabs = memo(function Tabs({ entries, onNew, onJump, panel }: TabsProps) {
+  const panelRef = useRef<HTMLElement>(null)
+  const [pinned, setPinned] = useState<string | null>(null)
+  const { shown } = panel
   const reading = useReadingSection(panelRef, entries, shown)
   // Whether focus is in the open panel. Folding removes the focused item, which drops focus to the
   // page without a blur from a connected element, so this stays true and the Show button takes focus.
@@ -54,13 +90,6 @@ export const Tabs = memo(function Tabs({ entries, onNew, onJump, autoCollapse = 
     heldFocus.current = false
     if (!document.activeElement || document.activeElement === document.body) showRef.current?.focus()
   }, [shown])
-  useEffect(() => {
-    const query = window.matchMedia?.(NARROW)
-    if (!query) return
-    const onChange = () => setOpen(!query.matches)
-    query.addEventListener('change', onChange)
-    return () => query.removeEventListener('change', onChange)
-  }, [])
   // A clicked item stays active through its smooth scroll, and where the
   // document can't scroll its heading to the top, until you scroll yourself.
   useEffect(() => {
@@ -96,10 +125,7 @@ export const Tabs = memo(function Tabs({ entries, onNew, onJump, autoCollapse = 
             type="button"
             className="tabs-show"
             aria-label="Show tabs & outlines"
-            onClick={() => {
-              setOpen(true)
-              setPeek(true)
-            }}
+            onClick={panel.show}
           >
             <MIcon name="list" />
           </button>
@@ -122,15 +148,7 @@ export const Tabs = memo(function Tabs({ entries, onNew, onJump, autoCollapse = 
       }}
     >
       <Tip label="Hide tabs & outlines">
-        <button
-          type="button"
-          className="tabs-hide"
-          aria-label="Hide tabs & outlines"
-          onClick={() => {
-            setOpen(false)
-            setPeek(false)
-          }}
-        >
+        <button type="button" className="tabs-hide" aria-label="Hide tabs & outlines" onClick={panel.hide}>
           <MIcon name="arrow_back" size={24} />
         </button>
       </Tip>
@@ -215,7 +233,7 @@ function sameTabs(a: TabsProps, b: TabsProps): boolean {
   return (
     a.onNew === b.onNew &&
     a.onJump === b.onJump &&
-    a.autoCollapse === b.autoCollapse &&
+    a.panel === b.panel &&
     a.entries.length === b.entries.length &&
     a.entries.every((entry, index) => {
       const other = b.entries[index]

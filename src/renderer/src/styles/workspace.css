@@ -67,7 +67,8 @@
   );
 }
 
-.workspace:has(.tabs.collapsed) {
+/* Set from the tabs panel's state (useTabsPanel), not a :has() over the document. */
+.workspace.tabs-collapsed {
   --tabs-w: 64px;
 }
 

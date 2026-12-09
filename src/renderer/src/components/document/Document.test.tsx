@@ -3,7 +3,7 @@
 // First, so its hook is in place when react-dom loads.
 import { startCounting, stopCounting } from '../../test/renderCounter'
 
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { HideGptApi, SnapshotPatch } from '../../../../shared/api'
@@ -18,7 +18,8 @@ import '@testing-library/jest-dom/vitest'
 const rendered = vi.hoisted((): string[] => [])
 
 // A block whose text is "boom" fails to render, the way bad Markdown might.
-vi.mock('./BlockView', () => ({
+vi.mock('./BlockView', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./BlockView')>()),
   BlockView: ({ block }: { block: Block }) => {
     rendered.push(block.id)
     if (block.kind === 'agent' && block.text === 'boom') throw new Error('bad block')
@@ -185,5 +186,46 @@ describe('Document', () => {
     }
     act(() => rows.callback([record] as unknown as IntersectionObserverEntry[], {} as IntersectionObserver))
     expect(screen.getByTestId('outline-u1')).toHaveAttribute('aria-current', 'location')
+  })
+
+  // State that used to come from :has() rules over the document, which restyled the whole page on every key.
+  describe('state classes', () => {
+    const question: Block = { kind: 'user', id: 'u1', text: 'Question' }
+
+    it('hides the composer placeholder while an answer is on its way', async () => {
+      mount([question], { streaming: true })
+      expect(await screen.findByTestId('composer')).toHaveClass('composer', 'answering')
+      cleanup()
+      mount([question])
+      expect(await screen.findByTestId('composer')).not.toHaveClass('answering')
+    })
+
+    it('narrows the tabs column while the panel is folded', () => {
+      mount([question])
+      const workspace = screen.getByTestId('document')
+      expect(workspace).not.toHaveClass('tabs-collapsed')
+      fireEvent.click(screen.getByRole('button', { name: 'Hide tabs & outlines' }))
+      expect(workspace).toHaveClass('tabs-collapsed')
+      fireEvent.click(screen.getByRole('button', { name: 'Show tabs & outlines' }))
+      expect(workspace).not.toHaveClass('tabs-collapsed')
+    })
+
+    it('runs no waiting cursor after a pending suggestion', async () => {
+      const suggestion: Block = {
+        kind: 'approval',
+        id: 'p1',
+        suggestion: 'add',
+        title: 'Run command?',
+        body: 'npm test',
+        fields: [],
+        questions: [],
+        resolved: null,
+      }
+      const update = mount([question, suggestion], { streaming: true })
+      await screen.findByTestId('composer')
+      expect(document.querySelector('.pending')).toBeNull()
+      update([question, { ...suggestion, resolved: 'accepted' }])
+      expect(document.querySelector('.pending .caret')).not.toBeNull()
+    })
   })
 })

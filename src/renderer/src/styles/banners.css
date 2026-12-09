@@ -42,9 +42,11 @@
  * zoomed out with the tabs panel closed). While a snackbar shows, keep what
  * focus and typing scroll to at least 136px off the window's foot: the lane's
  * 72px, one 48px snackbar and 16px of air. Chromium applies scroll-padding to
- * the caret following typing; scroll-margin on the composer is ignored.
+ * the caret following typing; scroll-margin on the composer is ignored. The
+ * lane renders no children when nothing shows, and the open document is its
+ * later sibling in .app, so this needs no :has() over the document.
  */
-.route-doc:has(.snackbar-lane .snackbar) .workspace {
+.route-doc .snackbar-lane:not(:empty) ~ .workspace {
   scroll-padding-bottom: 136px;
 }
 

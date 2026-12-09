@@ -218,7 +218,8 @@ export const Composer = memo(function Composer({
         {skill ? <SkillChip name={skill} onRemove={() => setSkill(null)} /> : null}
         <textarea
           ref={ref}
-          className="composer"
+          // While an answer is on its way the placeholder hides (streaming.css).
+          className={streaming ? 'composer answering' : 'composer'}
           data-testid="composer"
           aria-label="Ask a question"
           value={draft}
