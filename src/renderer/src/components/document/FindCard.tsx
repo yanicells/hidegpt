@@ -4,10 +4,16 @@ import { MIcon } from '../ui/MaterialIcon'
 import { Menu, MenuTrigger } from '../ui/menu'
 import { MenuPanel } from '../ui/MenuPanel'
 import { Tip } from '../ui/tooltip'
-import { findRanges, paintMatches } from './find'
+import { collectRuns, paintMatches, searchRuns, type Run } from './find'
 
 /** How long the count waits after the page changes (a streaming answer) before it searches again. */
 const RECOUNT_MS = 200
+
+/** The longest a page that keeps changing goes without a recount. */
+const RECOUNT_MAX_MS = 1000
+
+/** A one-character query matches nearly everywhere, so it waits this long for a second character. */
+const SHORT_QUERY_MS = 150
 
 /** A match this close under the canvas top sits behind the ruler or this card, so it counts as off screen. */
 const COVERED_TOP = 96
@@ -68,33 +74,61 @@ export function FindCard({
     [scrollRef, release],
   )
 
-  // A new query (or match case) searches from the top and shows the first match.
+  // The page's text, walked once and searched for every keystroke until the page changes.
+  const runs = useRef<Run[] | null>(null)
+  const pageRuns = useCallback((root: Element) => (runs.current ??= collectRuns(root)), [])
+  const latest = useRef({ query, matchCase })
+  useEffect(() => {
+    latest.current = { query, matchCase }
+  })
+
+  // While it is open, a page that changes drops the walked text and is counted again,
+  // keeping the current match but not scrolling to it. The count waits for the page to
+  // settle, but a stream that never settles is still counted at least once a second.
   useEffect(() => {
     const root = flowRef.current
     if (!open || !root) return
-    const ranges = findRanges(root, query, matchCase)
-    setFound({ ranges, current: 0 })
-    reveal(ranges[0])
-  }, [open, query, matchCase, flowRef, reveal])
-
-  // While it is open, a page that changes is counted again, keeping the current match but not scrolling to it.
-  useEffect(() => {
-    const root = flowRef.current
-    if (!open || !query || !root) return
     let timer: ReturnType<typeof setTimeout> | undefined
+    let since: number | null = null
+    const recount = () => {
+      since = null
+      const { query, matchCase } = latest.current
+      const ranges = searchRuns(pageRuns(root), query, matchCase)
+      setFound((last) => ({ ranges, current: Math.min(last.current, Math.max(ranges.length - 1, 0)) }))
+    }
     const observer = new MutationObserver(() => {
+      runs.current = null
+      if (!latest.current.query) return
+      const now = Date.now()
+      since ??= now
       clearTimeout(timer)
-      timer = setTimeout(() => {
-        const ranges = findRanges(root, query, matchCase)
-        setFound((last) => ({ ranges, current: Math.min(last.current, Math.max(ranges.length - 1, 0)) }))
-      }, RECOUNT_MS)
+      timer = setTimeout(recount, Math.max(0, Math.min(RECOUNT_MS, since + RECOUNT_MAX_MS - now)))
     })
     observer.observe(root, { childList: true, subtree: true, characterData: true })
     return () => {
       observer.disconnect()
       clearTimeout(timer)
+      // Nothing watches the page while the card is closed, so the next open walks it again.
+      runs.current = null
     }
-  }, [open, query, matchCase, flowRef])
+  }, [open, flowRef, pageRuns])
+
+  // A new query (or match case) searches from the top and shows the first match.
+  useEffect(() => {
+    const root = flowRef.current
+    if (!open || !root) return
+    const search = () => {
+      const ranges = searchRuns(pageRuns(root), query, matchCase)
+      setFound({ ranges, current: 0 })
+      reveal(ranges[0])
+    }
+    if (query.length !== 1) {
+      search()
+      return
+    }
+    const timer = setTimeout(search, SHORT_QUERY_MS)
+    return () => clearTimeout(timer)
+  }, [open, query, matchCase, flowRef, pageRuns, reveal])
 
   useEffect(() => {
     paintMatches(open ? found.ranges : [], found.current)

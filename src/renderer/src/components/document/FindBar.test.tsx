@@ -1,6 +1,7 @@
 /** @vitest-environment jsdom */
 
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { useRef } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -16,6 +17,7 @@ afterEach(() => {
   cleanup()
   vi.useRealTimers()
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
 })
 
 type Painted = { ranges: Range[] }
@@ -38,6 +40,9 @@ function mount(html: string) {
       priority = 0
       constructor(...ranges: Range[]) {
         this.ranges = ranges
+      }
+      add(range: Range) {
+        this.ranges.push(range)
       }
     },
   )
@@ -122,5 +127,68 @@ describe('FindBar', () => {
     expect(registry.has(MATCH_HIGHLIGHT)).toBe(true)
     fireEvent.click(screen.getByTestId('find-close'))
     expect(registry.size).toBe(0)
+  })
+
+  it('lets go of a streaming answer before it jumps to a match off screen, and not for one in view', async () => {
+    const { find, release } = mount('<p>atp</p><p>atp</p>')
+    await find()
+    // jsdom lays nothing out: every match is off screen.
+    fireEvent.change(screen.getByTestId('find-input'), { target: { value: 'atp' } })
+    expect(release).toHaveBeenCalledOnce()
+
+    release.mockClear()
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(DOMRect.fromRect({ y: 0, height: 800 }))
+    Range.prototype.getBoundingClientRect = () => DOMRect.fromRect({ y: 300, height: 20 })
+    try {
+      fireEvent.keyDown(screen.getByTestId('find-input'), { key: 'Enter' })
+      expect(release).not.toHaveBeenCalled()
+    } finally {
+      Reflect.deleteProperty(Range.prototype, 'getBoundingClientRect')
+    }
+  })
+
+  it('matches case only after Match case is checked in More options', async () => {
+    const user = userEvent.setup()
+    const { find } = mount('<p>ATP and atp</p>')
+    await find()
+    fireEvent.change(screen.getByTestId('find-input'), { target: { value: 'atp' } })
+    expect(screen.getByTestId('find-count')).toHaveTextContent('1 of 2')
+
+    await user.click(screen.getByRole('button', { name: 'More options' }))
+    await user.click(await screen.findByTestId('find-match-case'))
+    expect(screen.getByTestId('find-count')).toHaveTextContent('1 of 1')
+  })
+
+  it('counts a stream that never pauses at least once a second', async () => {
+    vi.useFakeTimers()
+    const { find } = mount('<p>one cell</p>')
+    await find()
+    fireEvent.change(screen.getByTestId('find-input'), { target: { value: 'cell' } })
+    expect(screen.getByTestId('find-count')).toHaveTextContent('1 of 1')
+
+    // A chunk every 100ms: the 200ms settle wait alone would never fire.
+    const flow = screen.getByTestId('flow')
+    for (let tick = 0; tick < 11; tick++) {
+      const more = document.createElement('p')
+      more.textContent = 'cell'
+      flow.append(more)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100)
+      })
+    }
+    // Counted by the 1s mark although a chunk came every 100ms; the last chunks wait for the next count.
+    expect(screen.getByTestId('find-count').textContent).toMatch(/^1 of (1[0-2]|[2-9])$/)
+  })
+
+  it('waits briefly on a one-character query, which matches nearly everywhere', async () => {
+    vi.useFakeTimers()
+    const { find } = mount('<p>a b a</p>')
+    await find()
+    fireEvent.change(screen.getByTestId('find-input'), { target: { value: 'a' } })
+    expect(screen.getByTestId('find-count')).toHaveTextContent('0 of 0')
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(150)
+    })
+    expect(screen.getByTestId('find-count')).toHaveTextContent('1 of 2')
   })
 })
