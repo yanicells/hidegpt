@@ -1,8 +1,8 @@
 {
   "measured": {
-    "commit": "6ebc3f7",
+    "commit": "cf1b8b7",
     "when": "2026-12-09",
-    "runs": 3
+    "runs": 4
   },
   "options": {
     "docs": 500,
@@ -11,22 +11,22 @@
   },
   "metrics": {
     "open.commits": {
-      "low": 12,
-      "high": 13,
-      "min": 10,
-      "max": 15
+      "low": 13,
+      "high": 14,
+      "min": 11,
+      "max": 16
     },
     "stream300.recalcs": {
-      "low": 730,
-      "high": 734,
-      "min": 657,
-      "max": 808
+      "low": 725,
+      "high": 735,
+      "min": 652,
+      "max": 809
     },
     "stream300.renders": {
-      "low": 65963,
-      "high": 69347,
-      "min": 59366,
-      "max": 76282,
+      "low": 55248,
+      "high": 75096,
+      "min": 46960,
+      "max": 86361,
       "headroom": 0.15
     },
     "stream300.renders_per_commit_p50": {
@@ -38,10 +38,10 @@
       "slack": 0
     },
     "stream300.box_reads": {
-      "low": 63093,
-      "high": 64970,
-      "min": 56783,
-      "max": 71467
+      "low": 63028,
+      "high": 64960,
+      "min": 56725,
+      "max": 71456
     },
     "type_idle300.recalcs": {
       "low": 61,
@@ -62,9 +62,9 @@
       "max": 98700
     },
     "scroll300.commits": {
-      "low": 149,
+      "low": 117,
       "high": 213,
-      "min": 111,
+      "min": 87,
       "max": 267,
       "headroom": 0.25
     },
@@ -81,10 +81,10 @@
       "max": 1218.1
     },
     "reopen.renders": {
-      "low": 8056,
-      "high": 8074,
-      "min": 7250,
-      "max": 8882
+      "low": 8047,
+      "high": 8107,
+      "min": 7242,
+      "max": 8918
     },
     "mem_home.dom_nodes": {
       "low": 8281,
@@ -93,16 +93,16 @@
       "max": 9110
     },
     "session.ipc_kb": {
-      "low": 9991.3,
-      "high": 10205.4,
-      "min": 8992.2,
-      "max": 11226
+      "low": 9937.3,
+      "high": 10151.7,
+      "min": 8943.5,
+      "max": 11167
     },
     "static.main_js_kb": {
-      "low": 1114.7,
-      "high": 1114.7,
-      "min": 1003.2,
-      "max": 1226.3
+      "low": 1119.2,
+      "high": 1119.2,
+      "min": 1007.3,
+      "max": 1231.2
     },
     "static.renderer_css_kb": {
       "low": 68.3,
@@ -112,9 +112,9 @@
       "ratchet": true
     },
     "static.renderer_entry_js_kb": {
-      "low": 574.2,
+      "low": 498.4,
       "high": 574.2,
-      "min": 516.8,
+      "min": 448.5,
       "max": 500,
       "cap": 500
     },
