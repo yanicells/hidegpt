@@ -83,8 +83,9 @@ export function checkBudgets(result, budgets, { only = () => true } = {}) {
 /**
  * New budgets from `results` (counts runs of one build): the same metrics as `budgets`,
  * each with the range the runs measured and bounds `headroom` outside it. A metric keeps
- * its own `headroom` and `slack` if it has them (an exact count can set both to 0), and its
- * `cap`, an absolute max a target sets (a bundle size a change brought down). Throws when a metric is missing or not a count, so a
+ * its own `headroom` and `slack` if it has them (an exact count can set both to 0), its
+ * `cap`, an absolute max a target sets (a bundle size a change brought down), and
+ * `ratchet`, which keeps a max from ever going up: only a hand edit can raise it. Throws when a metric is missing or not a count, so a
  * bad run cannot write a budget that would pass anything.
  */
 export function updateBudgets(results, budgets) {
@@ -97,9 +98,13 @@ export function updateBudgets(results, budgets) {
     const values = runs.map((run) => run[name])
     const [low, high] = [Math.min(...values), Math.max(...values)]
     const own = Object.fromEntries(
-      ['headroom', 'slack', 'cap'].filter((key) => previous[key] !== undefined).map((key) => [key, previous[key]]),
+      ['headroom', 'slack', 'cap', 'ratchet']
+        .filter((key) => previous[key] !== undefined)
+        .map((key) => [key, previous[key]]),
     )
-    metrics[name] = { low: round(low), high: round(high), ...boundsFor(low, high, own), ...own }
+    const bounds = boundsFor(low, high, own)
+    if (own.ratchet && typeof previous.max === 'number') bounds.max = Math.min(bounds.max, previous.max)
+    metrics[name] = { low: round(low), high: round(high), ...bounds, ...own }
   }
   return {
     ...budgets,

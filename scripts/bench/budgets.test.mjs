@@ -120,6 +120,22 @@ describe('updateBudgets', () => {
     expect(small.metrics['static.renderer_entry_js_kb'].max).toBe(440)
   })
 
+  it('never raises the max of a ratchet metric, but lowers it when the metric falls', () => {
+    const css = (kb) => [result({}, { 'static.renderer_css_kb': kb })]
+    const start = budgets({ 'static.renderer_css_kb': { min: 0, max: 80.5, ratchet: true } })
+    const grown = updateBudgets(css(78.4), start)
+    expect(grown.metrics['static.renderer_css_kb']).toEqual({
+      low: 78.4,
+      high: 78.4,
+      min: 70.5,
+      max: 80.5,
+      ratchet: true,
+    })
+    const shrunk = updateBudgets(css(60.2), grown)
+    expect(shrunk.metrics['static.renderer_css_kb']).toMatchObject({ min: 54.1, max: 66.3 })
+    expect(updateBudgets(css(73.1), shrunk).metrics['static.renderer_css_kb'].max).toBe(66.3)
+  })
+
   it('refuses to budget a metric that is not a count, or one a run did not measure', () => {
     const run = result({ 'stream300.r_ginstr': 99, 'stream300.task_ms': 2000, 'stream300.renders': 5 })
     expect(() => updateBudgets([run], budgets({ 'stream300.task_ms': { min: 1, max: 1 } }))).toThrow(/not a count/)
