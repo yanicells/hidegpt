@@ -23,17 +23,20 @@ afterEach(() => vi.unstubAllGlobals())
 
 describe('addFontMenuFaces', () => {
   it('gives every font menu row its own face', () => {
-    const added: { family: string; source: string; descriptors: FontFaceDescriptors }[] = []
-    // `new` on a plain function: the constructor's arguments are all the test needs.
-    vi.stubGlobal('FontFace', function (family: string, source: string, descriptors: FontFaceDescriptors) {
-      added.push({ family, source, descriptors })
+    type Face = { family: string; source: string; descriptors: FontFaceDescriptors }
+    // `new` on a plain function returns `this`, so each face keeps its constructor arguments.
+    vi.stubGlobal('FontFace', function (this: Face, family: string, source: string, descriptors: FontFaceDescriptors) {
+      Object.assign(this, { family, source, descriptors })
     })
-    vi.stubGlobal('document', { fonts: { add: () => undefined } })
+    const added: Face[] = []
+    vi.stubGlobal('document', { fonts: { add: (face: Face) => added.push(face) } })
 
     addFontMenuFaces()
 
     for (const { family, source, descriptors } of added) {
-      expect(source, family).toMatch(/^url\(".+\.woff2"\) format\('woff2'\)$/)
+      // Each family gets its own fontsource file: `EB Garamond` -> `eb-garamond-latin-400-normal.woff2`.
+      const file = `${family.toLowerCase().replace(/ /g, '-')}-latin-400-normal`
+      expect(source, family).toMatch(new RegExp(`^url\\(".+/${file}\\.woff2"\\) format\\('woff2'\\)$`))
       expect(descriptors).toEqual({ weight: '400', display: 'swap' })
     }
     const families = new Set([...added.map((face) => face.family), ...ELSEWHERE])
