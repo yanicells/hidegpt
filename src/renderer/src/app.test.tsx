@@ -708,6 +708,36 @@ describe('project navigation and creation', () => {
   })
 })
 
+describe('dialogs loaded on first open', () => {
+  it("focuses the share dialog's people field, gives focus back to Share on Escape, and opens again", async () => {
+    const user = userEvent.setup()
+    mount({ route: { kind: 'doc', threadId: 'thr_1' }, title: 'Photosynthesis' })
+    const share = screen.getByTestId('share')
+    await user.click(share)
+    const people = await screen.findByLabelText('Add people, groups, and calendar events')
+    await waitFor(() => expect(people).toHaveFocus())
+
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByTestId('share-dialog')).not.toBeInTheDocument())
+    expect(share).toHaveFocus()
+    await user.click(share)
+    expect(await screen.findByTestId('share-dialog')).toBeInTheDocument()
+  })
+
+  it("focuses the folder picker's Close, and gives focus back to the folder icon on Escape", async () => {
+    const user = userEvent.setup()
+    mount({ projects: [projectFixture] })
+    const opener = screen.getByTestId('open-picker')
+    await user.click(opener)
+    const dialog = await screen.findByRole('dialog')
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Close' })).toHaveFocus())
+
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(opener).toHaveFocus()
+  })
+})
+
 describe('library and reading preferences', () => {
   it('switches libraries from a document that is opening by going Home, which stops the open', async () => {
     const { calls } = mount({ route: { kind: 'doc', threadId: 'thr_2' }, title: 'Chem lab', openingThreadId: 'thr_1' })
