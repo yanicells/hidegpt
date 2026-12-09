@@ -8,8 +8,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { HideGptApi, MenuAction } from '../../../../shared/api'
 import { CURRENT_HIGHLIGHT, MATCH_HIGHLIGHT } from './find'
 import { FindBar } from './FindBar'
-// Loaded up front, so the bar's lazy import resolves within one act.
-import './FindCard'
 
 import '@testing-library/jest-dom/vitest'
 
@@ -142,6 +140,11 @@ describe('FindBar', () => {
     try {
       fireEvent.keyDown(screen.getByTestId('find-input'), { key: 'Enter' })
       expect(release).not.toHaveBeenCalled()
+
+      // Just under the canvas top, a match sits behind the ruler and this card: it counts as off screen.
+      Range.prototype.getBoundingClientRect = () => DOMRect.fromRect({ y: 50, height: 20 })
+      fireEvent.keyDown(screen.getByTestId('find-input'), { key: 'Enter' })
+      expect(release).toHaveBeenCalledOnce()
     } finally {
       Reflect.deleteProperty(Range.prototype, 'getBoundingClientRect')
     }
@@ -189,6 +192,47 @@ describe('FindBar', () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(150)
     })
+    expect(screen.getByTestId('find-count')).toHaveTextContent('1 of 2')
+  })
+
+  it('counts again when a callout opens or closes, and when a text changes in place', async () => {
+    vi.useFakeTimers()
+    const { find } = mount('<details><summary>steps</summary><p>alpha inside</p></details><p>alpha</p>')
+    await find()
+    fireEvent.change(screen.getByTestId('find-input'), { target: { value: 'alpha' } })
+    expect(screen.getByTestId('find-count')).toHaveTextContent('1 of 1')
+    const settle = () =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(250)
+      })
+
+    const callout = screen.getByTestId('flow').querySelector('details')!
+    callout.open = true
+    await settle()
+    expect(screen.getByTestId('find-count')).toHaveTextContent('1 of 2')
+
+    callout.open = false
+    await settle()
+    expect(screen.getByTestId('find-count')).toHaveTextContent('1 of 1')
+
+    // A streamed chunk can grow a text node without adding one.
+    const text = screen.getByTestId('flow').querySelector('details + p')!.firstChild as Text
+    text.data = 'alpha and alpha'
+    await settle()
+    expect(screen.getByTestId('find-count')).toHaveTextContent('1 of 2')
+  })
+
+  it('walks the page again after it was closed, since nothing watched it meanwhile', async () => {
+    const { find } = mount('<p>one cell</p>')
+    await find()
+    fireEvent.change(screen.getByTestId('find-input'), { target: { value: 'cell' } })
+    expect(screen.getByTestId('find-count')).toHaveTextContent('1 of 1')
+    fireEvent.click(screen.getByTestId('find-close'))
+
+    const more = document.createElement('p')
+    more.textContent = 'two cells'
+    screen.getByTestId('flow').append(more)
+    await find()
     expect(screen.getByTestId('find-count')).toHaveTextContent('1 of 2')
   })
 })

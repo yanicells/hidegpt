@@ -18,7 +18,11 @@ const SHORT_QUERY_MS = 150
 /** A match this close under the canvas top sits behind the ruler or this card, so it counts as off screen. */
 const COVERED_TOP = 96
 
-type Found = { ranges: Range[]; current: number }
+/** Past this many matches, a count forced by a stream that has not settled updates the number but not the paint. */
+const QUIET_PAINT_MATCHES = 10_000
+
+/** The matches and the current one; `quiet` leaves the last paint up (a huge count mid-stream). */
+type Found = { ranges: Range[]; current: number; quiet?: boolean }
 
 export type FindTargets = {
   /** The page's text, searched. */
@@ -90,11 +94,12 @@ export function FindCard({
     if (!open || !root) return
     let timer: ReturnType<typeof setTimeout> | undefined
     let since: number | null = null
-    const recount = () => {
+    const recount = (settled: boolean) => {
       since = null
       const { query, matchCase } = latest.current
       const ranges = searchRuns(pageRuns(root), query, matchCase)
-      setFound((last) => ({ ranges, current: Math.min(last.current, Math.max(ranges.length - 1, 0)) }))
+      const quiet = !settled && ranges.length > QUIET_PAINT_MATCHES
+      setFound((last) => ({ ranges, current: Math.min(last.current, Math.max(ranges.length - 1, 0)), quiet }))
     }
     const observer = new MutationObserver(() => {
       runs.current = null
@@ -102,9 +107,17 @@ export function FindCard({
       const now = Date.now()
       since ??= now
       clearTimeout(timer)
-      timer = setTimeout(recount, Math.max(0, Math.min(RECOUNT_MS, since + RECOUNT_MAX_MS - now)))
+      const wait = Math.max(0, Math.min(RECOUNT_MS, since + RECOUNT_MAX_MS - now))
+      timer = setTimeout(() => recount(wait === RECOUNT_MS), wait)
     })
-    observer.observe(root, { childList: true, subtree: true, characterData: true })
+    // Text, rows, and the attributes that show or hide text (a callout opening, a hidden row): see find.ts SKIP.
+    observer.observe(root, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ['open', 'hidden', 'aria-hidden'],
+    })
     return () => {
       observer.disconnect()
       clearTimeout(timer)
@@ -131,6 +144,7 @@ export function FindCard({
   }, [open, query, matchCase, flowRef, pageRuns, reveal])
 
   useEffect(() => {
+    if (open && found.quiet) return
     paintMatches(open ? found.ranges : [], found.current)
   }, [open, found])
   useEffect(() => () => paintMatches([], 0), [])
