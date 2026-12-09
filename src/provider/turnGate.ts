@@ -3,6 +3,7 @@
 // apps/server/src/orchestration-v2/ProviderTurnStartService.ts (`shouldStartProviderTurn`) and
 // RunExecutionService.ts at commit 5c6f2f12.
 // Copyright (c) 2026 T3 Tools Inc. MIT License; see THIRD_PARTY_NOTICES.md.
+import * as Cause from 'effect/Cause'
 import * as Deferred from 'effect/Deferred'
 import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
@@ -50,6 +51,21 @@ export interface TurnGate {
  * stop the same way).
  */
 const STOP_WAITS_FOR_START = Duration.infinity
+
+/** Failures that are the provider's answer: it refused the send, so it never starts that turn. */
+const REFUSALS: ReadonlySet<ProviderError['_tag']> = new Set([
+  'ProviderRequestError',
+  'NotLoggedInError',
+  'BinaryMissingError',
+  'ProviderNotReadyError',
+])
+
+/**
+ * Whether a failed start may still reach the provider: it timed out, the connection or process
+ * went, the send was interrupted, or a bug cut it short. Only a refusal is certain.
+ */
+const mayStillStart = (cause: Cause.Cause<ProviderError>): boolean =>
+  !cause.reasons.every((reason) => Cause.isFailReason(reason) && REFUSALS.has(reason.error._tag))
 
 /** A send the tracker does not know yet: waiting for the sends and stops ahead, then beginning. */
 type QueuedSend = {
@@ -100,7 +116,9 @@ export const makeTurnGate = (tracker: TurnTracker): TurnGate => {
           if (mine.phase === 'stopped') return
           mine.phase = 'beginning'
           yield* tracker.begin(threadId, turnId).pipe(Effect.ensuring(Deferred.succeed(mine.begun, undefined)))
-          const nativeTurnId = yield* start.pipe(Effect.onError(() => tracker.abandon(threadId, turnId)))
+          const nativeTurnId = yield* start.pipe(
+            Effect.onError((cause) => tracker.abandon(threadId, turnId, mayStillStart(cause))),
+          )
           // The provider accepted it, so it knows the turn. Only this turn: it may already have ended.
           yield* tracker.started(threadId, nativeTurnId, turnId)
         }).pipe(
@@ -130,13 +148,15 @@ export const makeTurnGate = (tracker: TurnTracker): TurnGate => {
             queuedSend.phase = 'stopped'
             return yield* tracker.endUnbegun(threadId, turnId)
           }
-          // Beginning (or sending): the tracker knows the turn once `begin` is done.
-          yield* Deferred.await(queuedSend.begun)
         }
-        if (!(yield* tracker.requestStop(threadId, turnId))) return
-        const owed = yield* Deferred.make<void>()
+        // Owed from the moment Stop is taken, in the same step as the check above: a send that
+        // comes while this Stop still waits for `begin` or for the start waits for it too.
+        const owed = Deferred.makeUnsafe<void>()
         owedStops.set(threadId, owed)
         yield* Effect.gen(function* () {
+          // Beginning (or sending): the tracker knows the turn once `begin` is done.
+          if (queuedSend?.threadId === threadId) yield* Deferred.await(queuedSend.begun)
+          if (!(yield* tracker.requestStop(threadId, turnId))) return
           const started = yield* tracker.awaitStarted(threadId, turnId, STOP_WAITS_FOR_START).pipe(
             Effect.map((nativeTurnId) => ({ nativeTurnId })),
             // It ended (or was abandoned) while Stop waited for it to start.

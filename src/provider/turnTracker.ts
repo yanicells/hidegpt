@@ -43,6 +43,12 @@ export interface TurnTracker {
    * response arriving first: a closed turn's start notification that beats its response gives
    * the next turn the wrong id until that turn's own response corrects it; the id it displaces
    * is then remembered as ended (and stopped, when its send was given up).
+   *
+   * The same window, stated plainly: the late start of a given-up send that arrives while the
+   * next send is still starting borrows the next turn's id. Until the next start response
+   * lands, that late turn's events show under the next turn, and a Stop pressed then targets
+   * it. Nothing here can tell the two apart before that response; T3's `CodexAdapterV2` has the
+   * same window.
    */
   readonly started: (threadId: string, nativeTurnId: string | null, turnId?: TurnId) => Effect.Effect<void>
   /**
@@ -71,10 +77,13 @@ export interface TurnTracker {
   readonly endUnbegun: (threadId: string, turnId: TurnId) => Effect.Effect<void>
   /**
    * The native send failed: forget the turn without a terminal (the manager rolls back its echo).
-   * The provider may still take it: a start that already came is stopped now (its turn ends as
-   * interrupted), and one that comes later is stopped then, through `stopLate`, never adopted.
+   * A start that already came is stopped now (its turn ends as interrupted). When the failure
+   * leaves it unknown whether the provider took the send (`mayStillStart`: a timeout, a lost
+   * connection), a start that comes later is stopped then, through `stopLate`, never adopted. A
+   * refusal never starts a turn, so nothing is remembered: the provider's own next turn is
+   * adopted as usual, as T3 interrupts only a turn it saw start.
    */
-  readonly abandon: (threadId: string, turnId: TurnId) => Effect.Effect<void>
+  readonly abandon: (threadId: string, turnId: TurnId, mayStillStart: boolean) => Effect.Effect<void>
   /**
    * Whether events of this native turn come too late for the page: the turn already ended here,
    * or it started after its send was given up. The adapter drops them.
@@ -336,7 +345,7 @@ export const makeTurnTracker = (options: TurnTrackerOptions): Effect.Effect<Turn
               : emit({ type: 'turn.ended', threadId, turnId, status: 'interrupted', failure: null }),
           ),
         ),
-      abandon: (threadId, turnId) =>
+      abandon: (threadId, turnId, mayStillStart) =>
         lock.withPermit(
           Effect.gen(function* () {
             const turn = open.get(threadId)
@@ -344,7 +353,9 @@ export const makeTurnTracker = (options: TurnTrackerOptions): Effect.Effect<Turn
             open.delete(threadId)
             yield* Deferred.fail(turn.started, notRunning('interrupt'))
             if (turn.phase === 'starting') {
-              givenUp.set(threadId, [...(givenUp.get(threadId) ?? []), yield* Clock.currentTimeMillis])
+              if (mayStillStart) {
+                givenUp.set(threadId, [...(givenUp.get(threadId) ?? []), yield* Clock.currentTimeMillis])
+              }
               return
             }
             // Its start already came, so the page saw it start: it ends here, and it is stopped.

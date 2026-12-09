@@ -220,6 +220,20 @@ describe('CodexAdapter', () => {
     }),
   )
 
+  it.effect('a start Codex refused leaves its own next turn alone: adopted, never stopped', () =>
+    Effect.gen(function* () {
+      const { peer, session, events } = yield* open({
+        handlers: { 'turn/start': () => Effect.fail(rpcFailure('model not found')) },
+      })
+      expect(Exit.isFailure(yield* Effect.exit(send(session, 'Hi')))).toBe(true)
+      yield* TestClock.adjust('30 seconds')
+      yield* started(peer, 'turn_bg')
+      yield* settle
+      expect(paramsOf(peer, 'turn/interrupt')).toEqual([])
+      expect(events.filter((event) => event.type === 'turn.started')).toHaveLength(1)
+    }),
+  )
+
   it.effect('a turn Codex starts after its send was given up is stopped, and stays off the page', () =>
     Effect.gen(function* () {
       const { peer, session, events } = yield* open({
@@ -941,7 +955,11 @@ describe('CodexAdapter', () => {
         tool: 'calendar',
         arguments: {},
       })
-      expect(tool).toMatchObject({ success: false })
+      // Exactly this shape: older CLIs reject a reply that carries `errorMessage`.
+      expect(tool).toEqual({
+        contentItems: [{ type: 'inputText', text: 'This Docs window does not host that tool.' }],
+        success: false,
+      })
     }),
   )
 
