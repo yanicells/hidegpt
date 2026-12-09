@@ -32,8 +32,8 @@ const mayReplay = (event: KeyboardEvent) =>
   (event.metaKey || event.ctrlKey) && !event.repeat && (/^[p/]$/i.test(event.key) || /^(KeyP|Slash)$/.test(event.code))
 
 function earlyQueue() {
-  let menu: MenuAction[] = []
-  let keys: EarlyKey[] = []
+  const menu: MenuAction[] = []
+  const keys: EarlyKey[] = []
   const early: Early = {
     takeMenu: () => menu.splice(0),
     takeKeys: () => keys.splice(0),
@@ -42,10 +42,6 @@ function earlyQueue() {
     early,
     addMenu: (action: MenuAction) => void menu.push(action),
     addKey: (event: KeyboardEvent) => void (mayReplay(event) && keys.push(event)),
-    drop: () => {
-      menu = []
-      keys = []
-    },
   }
 }
 
@@ -68,21 +64,16 @@ function Waiting({ queue }: { queue: Queue }) {
   return null
 }
 
-/** In place of a chunk that failed to load: lets go of what it queued. The document stays as it is. */
-function Failed({ queue }: { queue: Queue }) {
-  useEffect(queue.drop, [queue])
-  return null
-}
-
 /**
  * The document's find bar, right-click menu and shortcut keys. Mount once, as
  * the canvas's first child. If the chunk fails to load (the root's
- * `onCaughtError` reports it), the document goes on without them.
+ * `onCaughtError` reports it), the document goes on without them, and the
+ * queue stops filling as its listeners unmount with the fallback.
  */
 export function DocExtrasMount(props: FindTargets & { pageRef: RefObject<HTMLElement | null> }) {
   const [queue] = useState(earlyQueue)
   return (
-    <RenderErrorBoundary fallback={<Failed queue={queue} />}>
+    <RenderErrorBoundary fallback={null}>
       <Suspense fallback={<Waiting queue={queue} />}>
         <DocExtras {...props} early={queue.early} />
       </Suspense>
