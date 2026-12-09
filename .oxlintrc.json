@@ -102,6 +102,7 @@
         "**/*.test.ts",
         "**/*.test.tsx",
         "src/**/Fake*.ts",
+        "src/**/*.testkit.ts",
         "scripts/**",
         "tools/**",
         "src/vendor/**"
@@ -112,11 +113,9 @@
       // Temporary: files an in-flight package owns. Each package converts its file's sites and
       // removes its own line; the list should be empty once they land.
       "files": [
-        "src/main/ProviderSessionManager.ts", // ARCH-3 (turn controller)
         "src/codex/CodexAdapter.ts", // ARCH-4a (Codex adapter)
         "src/claude/ClaudeAdapter.ts", // ARCH-4b (Claude adapter)
-        "src/opencode/OpenCodeAdapter.ts", // ARCH-4c (OpenCode adapter)
-        "src/main/logging/ProviderEventLog.ts" // ARCH-8 (event log)
+        "src/opencode/OpenCodeAdapter.ts" // ARCH-4c (OpenCode adapter)
       ],
       "rules": { "hidegpt/no-unobserved-effect": "off" }
     }

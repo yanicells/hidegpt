@@ -185,13 +185,15 @@ keychain is never searched for a certificate.
 
 ## Provider compatibility
 
-Checked against Codex CLI **0.172.0** (27 November 2026), and on 5 November 2026
+Checked against Codex CLI **0.175.0** (9 December 2026), and on 5 November 2026
 against OpenCode **1.18.34** (through `@opencode-ai/sdk` 1.19) and Claude Code
 **2.1.318** (through `@anthropic-ai/claude-agent-sdk` 0.3.283). No check sent a
 prompt to a model.
 
 - **Codex**: the vendored client's schemas are regenerated from the installed CLI
   (`pnpm protocol`; `pnpm protocol --check` fails when the CLI version differs).
+  Only the methods Docs uses are generated (`scripts/allowlist.ts` in the vendored
+  package); Codex notifications outside that list are ignored.
   Project creation and thread project assignment use the generated
   `project/create` and `thread/start` schemas. Older CLIs are not supported:
   Docs no longer answers their `currentTime/read` server request, which 0.172.0
@@ -222,7 +224,8 @@ T3 Code, and the provider adapters, session manager, process supervision, and
 replay tests follow its patterns, as do smaller pieces of the OpenCode and Claude
 adapters (each marked in place). In the window, the cached Markdown renderer and
 streaming block splitter come from T3 Code's web app, the store's selectors
-follow its thread-detail state, and Home mounts its documents in batches as T3
+follow its thread-detail state, the font menu adds its faces the way T3's
+terminal adds its symbols font, and Home mounts its documents in batches as T3
 Code's search results do. The tooling follows T3 Code too: the oxlint rules,
 Effect diagnostics, knip config, CI workflow, pre-commit checks, and VS Code setup are adapted
 from its setup.

@@ -18,7 +18,6 @@ import {
 } from '../shared/contracts'
 import type { ProviderId } from '../shared/model'
 import { windowTitle } from '../shared/labels'
-import { describeFailure } from '../provider/DefectReport'
 import { forkObserved, makeRunObserved } from '../provider/observed'
 import * as ProcessSupervisor from '../provider/ProcessSupervisor'
 import * as Demo from './demo'
@@ -32,6 +31,7 @@ import { makeMenu } from './menu'
 import * as ProviderRegistry from './ProviderRegistry'
 import { ProviderSessionManager, layer as managerLayer } from './ProviderSessionManager'
 import { captureScreenshots } from './screenshots'
+import { failedResult } from './failedResult'
 import { makeSnapshotPublisher, reportingThrows } from './SnapshotPublisher'
 import {
   createWindow,
@@ -95,7 +95,7 @@ const home = () => process.env.HOME ?? process.env.USERPROFILE ?? process.cwd()
 // Codex files a new document without a folder under its own threads directory.
 const defaultCwd = (id: ProviderId) => (id === 'codex' ? `${home()}/.codex/threads` : home())
 
-/** `userData/logs`: main.ndjson, and providers/<library>.ndjson. Help → Report a problem… opens it. */
+/** `userData/logs`: main.ndjson, and activity/<library>.ndjson. Help → Report a problem… opens it. */
 const logsDirectory = join(app.getPath('userData'), 'logs')
 
 const MainLayer = managerLayer({
@@ -111,7 +111,7 @@ const MainLayer = managerLayer({
       demo ? null : join(app.getPath('userData'), 'helpers'),
     ),
   ),
-  Layer.provideMerge(ProviderEventLog.layer(join(logsDirectory, 'providers'))),
+  Layer.provideMerge(ProviderEventLog.layer(join(logsDirectory, 'activity'))),
   Layer.provideMerge(Logging.layer({ directory: logsDirectory, console: !app.isPackaged })),
   Layer.provideMerge(NodeServices.layer),
 )
@@ -156,6 +156,8 @@ lifecycle.listen(process)
 const program = Effect.gen(function* () {
   yield* Effect.promise(() => app.whenReady())
   yield* Effect.logInfo('Docs started', { version: app.getVersion(), demo })
+  // Earlier builds named these files after the providers; never holds up the start.
+  yield* forkObserved({ name: 'eventLog.removeOld' })(ProviderEventLog.removeOldProviderLogs(logsDirectory))
   const shots = process.env.HIDEGPT_SCREENSHOT
   // The walk drives the demo library; against real providers it would open real documents,
   // so a screenshot run without the fakes fails at once instead of carrying on as the real app.
@@ -183,9 +185,8 @@ const program = Effect.gen(function* () {
   const run = (command: Command): Effect.Effect<CommandResult> =>
     (command.op === 'openFolder' ? openFolder : manager.dispatch(command)).pipe(
       Effect.as<CommandResult>({ ok: true }),
-      Effect.catchCause((cause) =>
-        Effect.map(describeFailure(cause), (error): CommandResult => ({ ok: false, error })),
-      ),
+      // A rejection shows in the folder dialog and on the banner, so it gets Docs wording too.
+      Effect.catchCause(failedResult),
       Effect.annotateLogs({ command: command.op }),
     )
 
@@ -237,9 +238,7 @@ const program = Effect.gen(function* () {
       // A rejection is a defect: logged under a report id, with the generic sentence on the page.
       Effect.promise(() => saveImage(bytes, mime)).pipe(
         Effect.map((path): SaveImageResult => ({ ok: true, path })),
-        Effect.catchCause((cause) =>
-          Effect.map(describeFailure(cause), (error): SaveImageResult => ({ ok: false, error })),
-        ),
+        Effect.catchCause(failedResult),
       ),
   })
 

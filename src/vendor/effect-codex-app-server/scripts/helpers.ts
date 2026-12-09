@@ -140,3 +140,138 @@ export function versionMismatch(committed: string | null, installed: string): st
   if (committed === installed) return null;
   return `Codex protocol schemas are for ${committed ?? "an unknown codex-cli"}, installed ${installed}. Run \`pnpm protocol\`.`;
 }
+
+/**
+ * HideGPT: the entries the allowlist names, in the CLI's order. Throws when the allowlist names
+ * a method this CLI does not publish, so an upgrade that renames one fails `pnpm protocol`.
+ */
+export function selectAllowed(
+  kind: string,
+  entries: ReadonlyArray<MethodEntry>,
+  allowed: ReadonlyArray<string>,
+): ReadonlyArray<MethodEntry> {
+  const published = new Set(entries.map((entry) => entry.method));
+  const missing = allowed.filter((method) => !published.has(method));
+  if (missing.length > 0) {
+    throw new Error(`Allowlisted ${kind} this codex-cli does not publish: ${missing.join(", ")}`);
+  }
+  const keep = new Set(allowed);
+  return entries.filter((entry) => keep.has(entry.method));
+}
+
+const SCHEMA_REF = "#/components/schemas/";
+
+/** HideGPT: `roots` and every schema they reach through `#/components/schemas/` refs. */
+export function reachableSchemas(
+  roots: Iterable<string>,
+  schemas: Readonly<Record<string, unknown>>,
+): Set<string> {
+  const reached = new Set<string>();
+  const pending = [...roots];
+  const visit = (value: unknown): void => {
+    if (Array.isArray(value)) {
+      for (const child of value) visit(child);
+    } else if (value !== null && typeof value === "object") {
+      for (const [key, child] of Object.entries(value)) {
+        if (key === "$ref" && typeof child === "string" && child.startsWith(SCHEMA_REF)) {
+          pending.push(child.slice(SCHEMA_REF.length));
+        } else {
+          visit(child);
+        }
+      }
+    }
+  };
+  for (let name = pending.pop(); name !== undefined; name = pending.pop()) {
+    if (reached.has(name)) continue;
+    if (!Object.hasOwn(schemas, name)) throw new Error(`Unable to resolve schema: ${name}`);
+    reached.add(name);
+    visit(schemas[name]);
+  }
+  return reached;
+}
+
+/**
+ * HideGPT: a JSON schema without its `description`s. They only become runtime annotations
+ * nothing reads (the generated types carry no comments) and are a fifth of the emitted code.
+ * Visits schema positions only, so a property named `description` stays.
+ */
+export function withoutDescriptions(schema: unknown): unknown {
+  if (Array.isArray(schema)) return schema.map(withoutDescriptions);
+  if (schema === null || typeof schema !== "object") return schema;
+  const result: Record<string, unknown> = {};
+  for (const [key, child] of Object.entries(schema)) {
+    if (key === "description") continue;
+    result[key] =
+      (key === "properties" || key === "definitions") && child !== null && typeof child === "object"
+        ? Object.fromEntries(
+            Object.entries(child).map(([name, value]) => [name, withoutDescriptions(value)]),
+          )
+        : SCHEMA_KEYS.has(key)
+          ? withoutDescriptions(child)
+          : child;
+  }
+  return result;
+}
+
+/**
+ * HideGPT: schemas whose root `anyOf` may carry a sibling `oneOf` of required-key hints. Named
+ * like T3's `OpenStringEnumDefinitions`, so a new schema with this shape is a choice, not a
+ * silent rewrite.
+ */
+export const REQUIRED_HINT_UNIONS: ReadonlySet<string> = new Set(["DynamicToolCallResponse"]);
+
+function isRequiredHintUnion(node: Record<string, unknown>): boolean {
+  return (
+    Array.isArray(node.anyOf) &&
+    Array.isArray(node.oneOf) &&
+    node.oneOf.every(
+      (hint) =>
+        hint !== null &&
+        typeof hint === "object" &&
+        Object.keys(hint).every((key) => key === "required" || key === "title"),
+    )
+  );
+}
+
+/**
+ * HideGPT: Codex 0.175 types an untagged union (`DynamicToolCallResponse`) as an `anyOf` of
+ * objects plus a sibling `oneOf` that only names each branch's required key. Effect cannot
+ * express that constraint (its struct decoder ignores extra keys), so for a schema in
+ * `REQUIRED_HINT_UNIONS` the `oneOf` is dropped. That is harmless because HideGPT only encodes
+ * this reply and never decodes one. The same shape anywhere else throws, so generation fails
+ * until someone decides it is safe there too.
+ */
+export function withoutRequiredHints(name: string, schema: unknown): unknown {
+  const visit = (value: unknown, path: string): unknown => {
+    if (Array.isArray(value)) return value.map((child, index) => visit(child, `${path}[${index}]`));
+    if (value === null || typeof value !== "object") return value;
+    const node = value as Record<string, unknown>;
+    let dropHints = false;
+    if (isRequiredHintUnion(node)) {
+      if (path !== name || !REQUIRED_HINT_UNIONS.has(name)) {
+        throw new Error(
+          `${path} has an anyOf with a oneOf of required-key hints, which Effect cannot express. ` +
+            "Add it to REQUIRED_HINT_UNIONS (scripts/helpers.ts) only if HideGPT never decodes it.",
+        );
+      }
+      dropHints = true;
+    }
+    const result: Record<string, unknown> = {};
+    for (const [key, child] of Object.entries(node)) {
+      if (dropHints && key === "oneOf") continue;
+      result[key] =
+        (key === "properties" || key === "definitions") && child !== null && typeof child === "object"
+          ? Object.fromEntries(
+              Object.entries(child).map(([field, inner]) => [field, visit(inner, `${path}.${field}`)]),
+            )
+          : SCHEMA_KEYS.has(key)
+            ? visit(child, `${path}.${key}`)
+            : child;
+    }
+    return result;
+  };
+  return visit(schema, name);
+}
+
+// The positions the CLI's schemas nest schemas in, besides `properties` and `definitions`.
+const SCHEMA_KEYS = new Set(["items", "additionalProperties", "anyOf", "oneOf", "allOf"]);

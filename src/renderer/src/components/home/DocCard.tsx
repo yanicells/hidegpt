@@ -4,7 +4,7 @@ import { memo } from 'react'
 import { formatListDate, previewLines, threadTitle } from '../../../../shared/labels'
 import { dispatch } from '../../session-bridge'
 import { docFileIcon } from '../ui/Icons'
-import { materialIcon } from '../ui/MaterialIcon'
+import { MIcon } from '../ui/MaterialIcon'
 import { Menu } from '../ui/menu'
 import { MenuPanel } from '../ui/MenuPanel'
 import type { Thread } from './grouping'
@@ -83,7 +83,7 @@ export function closeDocMenu() {
 
 /**
  * A document's ⋮ button, which opens the shared `DocMenu` for that document.
- * A plain element, not a component, so a card or row mounts only Base UI's trigger.
+ * A plain element, not a component, so a card or row mounts only Base UI's trigger and its icon.
  */
 export function docMenuTrigger(thread: Thread, className: string) {
   return (
@@ -95,7 +95,7 @@ export function docMenuTrigger(thread: Thread, className: string) {
       aria-label="More actions"
       data-testid={`more-${thread.id}`}
     >
-      {materialIcon('more_vert', 24)}
+      <MIcon name="more_vert" size={24} />
     </MenuPrimitive.Trigger>
   )
 }
