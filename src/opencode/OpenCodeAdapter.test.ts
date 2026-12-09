@@ -394,7 +394,7 @@ describe('OpenCodeAdapter', () => {
       yield* until(() => events.some((event) => event.type === 'notice'))
       const notice = events.find((event) => event.type === 'notice')
       const reportId =
-        /^This account signs in outside Docs\. Sign in, then use Tools → Refresh\. \(Report ([0-9a-f]{8})\)$/.exec(
+        /^This account signs in outside Docs\. Sign in, then choose Refresh\. \(Report ([0-9a-f]{8})\)$/.exec(
           notice?.type === 'notice' ? notice.message : '',
         )?.[1]
       expect(reportId).toBeDefined()

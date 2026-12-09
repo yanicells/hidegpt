@@ -88,7 +88,7 @@ const NOTICE_TITLES: Record<NoticeKind, string> = {
 /** A failed turn, by class (STL-2's failure table). */
 const FAILURES: Record<FailureClass, string> = {
   usage_limit: 'You’ve reached this account’s limit. Try again later.',
-  auth: 'This account signs in outside Docs. Sign in, then use Tools → Refresh.',
+  auth: 'This account signs in outside Docs. Sign in, then choose Refresh.',
   provider_error: 'Docs couldn’t finish. Try again.',
   transport_error: 'Docs lost its connection and is reconnecting.',
   validation_error: 'Docs couldn’t send that. Change it and try again.',
@@ -105,7 +105,7 @@ const REJECTIONS: Record<Rejection, string> = {
   needs_folder: 'This library files documents by folder. Choose a folder when you create a document.',
   needs_git_folder:
     'Choose a Git project folder. Other folders can be used with “Choose folder” when creating a document.',
-  sign_in_elsewhere: 'This account signs in outside Docs. Sign in, then use Tools → Refresh.',
+  sign_in_elsewhere: 'This account signs in outside Docs. Sign in, then choose Refresh.',
   tools_in_terminal: 'Manage this library’s tools in a terminal.',
   attachment_unreadable: 'Docs couldn’t read an attached file.',
   attachment_unsupported: 'Attach a PNG, JPEG, GIF or WebP picture.',
@@ -140,7 +140,7 @@ export type During = 'request' | 'connect'
 const ERRORS: {
   readonly [Tag in ExpectedError['_tag']]: (error: Extract<ExpectedError, { _tag: Tag }>, during: During) => string
 } = {
-  ProviderTimeoutError: () => 'Docs is taking longer than usual. Try again, or use Tools → Refresh.',
+  ProviderTimeoutError: () => 'Docs is taking longer than usual. Try again, or choose Refresh.',
   ProcessExitedError: () => FAILURES.transport_error,
   BinaryMissingError: () => 'This account isn’t set up on this computer yet.',
   NotLoggedInError: () => FAILURES.auth,

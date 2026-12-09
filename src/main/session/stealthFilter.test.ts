@@ -217,7 +217,7 @@ describe('filterSnapshot', () => {
       ['Allow this step?', '/etc/*'],
     ])
     expect(neutralizeError('Codex did not answer in 20 s. Try again, or use Tools → Refresh.')).toBe(
-      'Docs is taking longer than usual. Try again, or use Tools → Refresh.',
+      'Docs is taking longer than usual. Try again, or choose Refresh.',
     )
   })
 

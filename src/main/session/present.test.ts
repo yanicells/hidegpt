@@ -88,9 +88,9 @@ describe('present', () => {
 
   it('words a failure by class, with its report id so the log line can be found', () => {
     const failure = { class: 'auth', detail: 'Please run /login', retryable: false, resetAt: null } as const
-    expect(presentFailure(failure)).toBe('This account signs in outside Docs. Sign in, then use Tools → Refresh.')
+    expect(presentFailure(failure)).toBe('This account signs in outside Docs. Sign in, then choose Refresh.')
     expect(presentFailure({ ...failure, reportId: '3f2a9c1e' })).toBe(
-      'This account signs in outside Docs. Sign in, then use Tools → Refresh. (Report 3f2a9c1e)',
+      'This account signs in outside Docs. Sign in, then choose Refresh. (Report 3f2a9c1e)',
     )
   })
 
@@ -191,10 +191,10 @@ describe('presentError', () => {
       ),
     ).toEqual(
       ProviderId.literals.map(() => [
-        'Docs is taking longer than usual. Try again, or use Tools → Refresh.',
+        'Docs is taking longer than usual. Try again, or choose Refresh.',
         'Docs lost its connection and is reconnecting.',
         'This account isn’t set up on this computer yet.',
-        'This account signs in outside Docs. Sign in, then use Tools → Refresh.',
+        'This account signs in outside Docs. Sign in, then choose Refresh.',
       ]),
     )
     expect(presentError(new ProviderRequestError({ provider: 'codex', operation: 'x', detail: 'Codex said no' }))).toBe(
@@ -230,7 +230,7 @@ describe('presentError', () => {
     const failed = (failure: 'usage_limit' | 'auth') =>
       presentError(new ProviderRequestError({ provider: 'codex', operation: 'turn/start', detail: 'ZZPROV', failure }))
     expect(failed('usage_limit')).toBe('You’ve reached this account’s limit. Try again later.')
-    expect(failed('auth')).toBe('This account signs in outside Docs. Sign in, then use Tools → Refresh.')
+    expect(failed('auth')).toBe('This account signs in outside Docs. Sign in, then choose Refresh.')
   })
 
   it('a command waiting on a failed library reads as that library’s banner, with the same report id', () => {
@@ -275,7 +275,7 @@ describe('presentReport', () => {
       Object.fromEntries(FailureClass.literals.map((failureClass) => [failureClass, failure(failureClass)])),
     ).toEqual({
       usage_limit: 'You’ve reached this account’s limit. Try again later.',
-      auth: 'This account signs in outside Docs. Sign in, then use Tools → Refresh.',
+      auth: 'This account signs in outside Docs. Sign in, then choose Refresh.',
       provider_error: 'Docs couldn’t finish. Try again.',
       transport_error: 'Docs lost its connection and is reconnecting.',
       validation_error: 'Docs couldn’t send that. Change it and try again.',
@@ -332,5 +332,15 @@ describe('present.ts source', () => {
     const vendor = new RegExp(`\\b(?:${VENDOR_WORDS.join('|')})\\b`, 'i')
     const code = source.replace(/^import .*$/gm, '')
     expect(code.match(vendor)).toBeNull()
+  })
+
+  it('names no menu path in a page sentence; every error snackbar has its own Refresh button', () => {
+    for (const file of ['./present.ts', './stealthFilter.ts']) {
+      const literals = pageLiterals(readFileSync(new URL(file, import.meta.url), 'utf8'))
+      expect(
+        literals.filter((literal) => literal.includes('→')),
+        file,
+      ).toEqual([])
+    }
   })
 })

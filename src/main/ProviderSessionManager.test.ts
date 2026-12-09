@@ -488,7 +488,7 @@ describe('ProviderSessionManager', () => {
       expect(error._tag).toBe('ProviderTimeoutError')
       const snapshot = yield* manager.snapshot
       expect(snapshot).toMatchObject({ openingThreadId: null, status: 'ready', route: { kind: 'home' } })
-      expect(snapshot.error).toBe('Docs is taking longer than usual. Try again, or use Tools → Refresh.')
+      expect(snapshot.error).toBe('Docs is taking longer than usual. Try again, or choose Refresh.')
       expect(peer.connections()).toBe(1)
     }),
   )
