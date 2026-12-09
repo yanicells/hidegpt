@@ -190,6 +190,7 @@ export const make = (options: ManagerOptions) =>
                     Effect.flatMap((reportId) => Effect.fail(new ProviderDefectError({ provider: id, reportId }))),
                   ),
             ),
+            // oxlint-disable-next-line hidegpt/no-unobserved-effect -- joined below (raced with awaitExit), which sees its defect as ProviderDefectError
             Effect.forkScoped,
           )
           sessions.set(id, session)
@@ -217,6 +218,7 @@ export const make = (options: ManagerOptions) =>
       connectOnce(id).pipe(
         // Only a dead or wedged process is worth restarting; a missing binary or a bad config is not,
         // and is shown once, by the catch below.
+        // oxlint-disable-next-line hidegpt/no-unobserved-effect -- only logs a typed error; the catchCause below handles a defect
         Effect.tapError((error) =>
           endsConnection(error)
             ? Effect.logWarning('Connection lost').pipe(

@@ -231,6 +231,7 @@ export const make = (directory: string) =>
         restore(Queue.takeAll(queue)).pipe(Effect.flatMap(write), Effect.andThen(reportDrops)),
       ).pipe(Effect.andThen(Effect.sleep(BATCH_WINDOW))),
       { name: 'eventLog.writer' },
+      // oxlint-disable-next-line hidegpt/no-unobserved-effect -- foreverObserved never fails and reports each round's defect; the finalizer below stops it
     ).pipe(Effect.forkScoped)
     yield* Effect.addFinalizer(() =>
       observed(
