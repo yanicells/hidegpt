@@ -159,7 +159,7 @@ export function checkReport({ rows, differ, passed }, budgets) {
   if (capped.length) {
     lines.push(
       '',
-      `${capped.join(', ')} is over its cap, a size target that --update keeps. Cut the bundle (load more lazily), or raise \`cap\` in budgets.json and say why in the PR.`,
+      `${capped.join(', ')} ${capped.length > 1 ? 'are over their caps' : 'is over its cap'}, a size target that --update keeps. Shrink the build (the entry: load more lazily), or raise \`cap\` in budgets.json and say why in the PR.`,
     )
   }
   for (const row of rows.filter((row) => row.status === 'waiting')) {
