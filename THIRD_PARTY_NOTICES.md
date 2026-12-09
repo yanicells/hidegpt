@@ -69,11 +69,21 @@ Adapted from T3 Code commits 8a14762c and 5c6f2f12; each item says which.
     capabilities probe that sends no prompt, and approvals as one Deferred per
     request, from `apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts`
     and `apps/server/src/provider/ClaudeProvider.ts` (commit 8a14762c).
-  - `src/claude/mapping.ts`: `isSignedIn` and `resultError`, from the same two
-    files (commit 8a14762c).
+  - `src/claude/ClaudeAdapter.ts` (commit 5c6f2f12): permission replies tied to
+    their tool call (`decisionOf`, from `permissionResultFromDecision`), stopping
+    a stopped turn's background tasks with `stopTask`, and naming a new session
+    through the query's title, from
+    `apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts`.
+  - `src/claude/mapping.ts`: `isSignedIn`, from the same two files (commit
+    8a14762c); `resultOutcome` and `isForeignResult` (commit 5c6f2f12), from
+    `terminalStatusFromResult`, `terminalResultError`,
+    `isClaudeResultForOtherTurn` and `isClaudeEmptyTaskNotificationSuccess`, and
+    the retry, compaction and usage-limit notices in `readMessage`, from its
+    `api_retry`, `compact_boundary` and `rate_limit_event` handling, in
+    `apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts`.
   - Tool kinds and failure classes (commit 5c6f2f12): `toolKind` in
     `src/claude/mapping.ts` (`CLAUDE_KNOWN_TOOL_CLASSIFICATIONS`) and the
-    `<synthetic>` notice and `[ede_diagnostic]` handling in `resultError`, from
+    `<synthetic>` notice and `[ede_diagnostic]` handling in `resultOutcome`, from
     `apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts`; `toolKind`
     and `readOutput` in `src/opencode/mapping.ts`, from
     `packages/provider-opencode/src/server/toolItems.ts`, and its permission
