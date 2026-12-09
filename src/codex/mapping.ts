@@ -91,8 +91,11 @@ const choiceLabel = (label: string | null | undefined, value: string, index: num
   docsSafe(label) ?? docsSafe(value) ?? `Option ${index + 1}`
 
 /** Codex's request error text, reworded where Docs can say what to do. */
+/** Codex refuses a thread another process is writing (the CLI, or a second window). */
+export const isWriterConflict = (message: string): boolean => /active writer|thread-store conflict/i.test(message)
+
 export function formatCodexError(message: string): string {
-  if (/active writer|thread-store conflict/i.test(message)) {
+  if (isWriterConflict(message)) {
     return 'This document is open in another window. Close it there, then open it here.'
   }
   return docsSafe(message) ?? 'Docs could not do that. Try again.'

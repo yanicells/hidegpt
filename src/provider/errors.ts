@@ -32,6 +32,8 @@ export const Rejection = Schema.Literals([
   'no_model',
   'session_ended',
   'library_unavailable',
+  'open_elsewhere',
+  'sign_in_unsupported',
 ])
 export type Rejection = typeof Rejection.Type
 

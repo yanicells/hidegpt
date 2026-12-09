@@ -194,6 +194,17 @@ describe('presentError', () => {
     expect(presentError(new ProviderRequestError({ provider: 'codex', operation: 'x', detail: 'Codex said no' }))).toBe(
       'Docs couldn’t finish. Try again.',
     )
+    // STL-2's "Open elsewhere" row: Codex's writer conflict.
+    expect(
+      presentError(
+        new ProviderRequestError({
+          provider: 'codex',
+          operation: 'thread/resume',
+          detail: '…',
+          reason: 'open_elsewhere',
+        }),
+      ),
+    ).toBe('This document is open in another window. Close it there, then open it here.')
     expect(presentError(new ProviderNotReadyError({ provider: 'claude', detail: null }))).toBe(
       'Docs is still connecting. Try again in a moment.',
     )

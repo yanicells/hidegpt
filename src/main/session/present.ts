@@ -113,6 +113,8 @@ const REJECTIONS: Record<Rejection, string> = {
   no_model: 'Choose a text style first.',
   session_ended: 'Docs lost its connection. Send your message again.',
   library_unavailable: 'Docs couldn’t open this library.',
+  open_elsewhere: 'This document is open in another window. Close it there, then open it here.',
+  sign_in_unsupported: 'This sign-in method isn’t available here.',
 }
 
 /** A bug: the log has the cause under the report id. */
