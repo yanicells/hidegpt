@@ -362,6 +362,24 @@ describe('ClaudeAdapter', () => {
     }),
   )
 
+  it.effect('refuses a model switch Claude Code refuses, before the prompt is queued or a turn starts', () =>
+    Effect.gen(function* () {
+      const { fake, session, events } = yield* open({ reply: null, refuseModel: true })
+      yield* send(session, DOC, 'First')
+      yield* until(() => fake.queries[0]?.prompts.length === 1)
+      fake.queries[0]?.push(resultFrame())
+      yield* until(() => ended(events).length === 1)
+
+      const input = { text: 'Second', images: [], skill: null, clientId: session.messageId() }
+      const error = yield* Effect.flip(session.send(DOC, 'turn-2', input, { ...SETTINGS, model: 'haiku' }))
+      expect(error).toMatchObject({ _tag: 'ProviderRequestError', operation: 'setModel' })
+      yield* Effect.repeat(tick, { times: 5 })
+      expect(fake.queries[0]?.calls).toContain('setModel:haiku')
+      expect(fake.queries[0]?.prompts).toHaveLength(1)
+      expect(events.filter((event) => event.type === 'turn.started')).toHaveLength(1)
+    }),
+  )
+
   it.effect('stops a turn without reporting the abort as an error', () =>
     Effect.gen(function* () {
       const { fake, session, events } = yield* open({ reply: null })
