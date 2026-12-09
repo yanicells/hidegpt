@@ -355,6 +355,17 @@ describe('ProviderSessionManager', () => {
     }),
   )
 
+  it.effect('a document list that fails says so in Docs’ words, with the report id its log line carries', () =>
+    Effect.gen(function* () {
+      const { manager } = yield* setup({
+        handlers: { 'thread/list': () => Effect.fail(rpcFailure('ZZPROV listing failed')) },
+      })
+      const { error } = yield* until(manager, (snapshot) => snapshot.error !== null)
+      expect(error).toMatch(/^Docs couldn’t finish\. Try again\. \(Report [0-9a-f]{8}\)$/)
+      expect(error).not.toContain('ZZPROV')
+    }),
+  )
+
   it.effect('a send the provider refuses frees the document and drops the echo', () =>
     Effect.gen(function* () {
       const { manager } = yield* setup({ handlers: { 'turn/start': () => Effect.fail(rpcFailure('busy')) } })
