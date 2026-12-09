@@ -20,6 +20,7 @@ import type {
   TurnInput,
   TurnSettings,
 } from './ProviderAdapter'
+import { forkObservedIn } from './observed'
 import { makeTurnGate } from './turnGate'
 import { makeTurnTracker, type TurnTracker } from './turnTracker'
 
@@ -207,7 +208,14 @@ const wrapSession = (provider: ProviderId, legacy: LegacyProviderSession, option
   Effect.gen(function* () {
     const queue = yield* Queue.unbounded<AdapterEvent, Cause.Done>()
     const emit = (event: AdapterEvent) => Effect.asVoid(Queue.offer(queue, event))
-    const made = yield* makeTurnTracker({ provider, emit })
+    const scope = yield* Effect.scope
+    const made = yield* makeTurnTracker({
+      provider,
+      emit,
+      // A legacy session stops whatever runs on the thread; its own deadline bounds the call.
+      stopLate: (threadId) =>
+        Effect.asVoid(forkObservedIn(scope, { name: `${provider}.stopLateTurn` })(legacy.interrupt(threadId))),
+    })
     const tracker = options.tracker ? options.tracker(made) : made
     const gate = makeTurnGate(tracker)
     const openRequests = makeOpenRequests()

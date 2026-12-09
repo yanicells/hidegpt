@@ -10,13 +10,16 @@ import { makeTurnTracker } from './turnTracker'
 const setup = Effect.gen(function* () {
   const emitted: ThreadEvent[] = []
   let adopted = 0
+  /** Native turns the tracker asked the adapter to stop: started after their send was given up. */
+  const stopped: Array<string | null> = []
   const tracker = yield* makeTurnTracker({
     provider: 'codex',
     emit: (event) => Effect.sync(() => emitted.push(event)),
     allocateId: Effect.sync(() => `adopted-${++adopted}`),
+    stopLate: (_threadId, nativeTurnId) => Effect.sync(() => stopped.push(nativeTurnId)),
   })
   const types = () => emitted.map((event) => (event.type === 'turn.ended' ? `ended:${event.status}` : event.type))
-  return { tracker, emitted, types }
+  return { tracker, emitted, types, stopped }
 })
 
 describe('TurnTracker', () => {
@@ -56,6 +59,62 @@ describe('TurnTracker', () => {
       expect(tracker.current('t')).toBeNull()
     }),
   )
+
+  describe('a send given up before its start', () => {
+    it.effect('is stopped when the provider starts it late, never adopted, and its events are dropped', () =>
+      Effect.gen(function* () {
+        const { tracker, types, stopped } = yield* setup
+        yield* tracker.begin('t', 'turn-1')
+        yield* tracker.abandon('t', 'turn-1')
+        yield* tracker.started('t', 'native-1')
+        expect(stopped).toEqual(['native-1'])
+        expect(tracker.current('t')).toBeNull()
+        expect(tracker.isEnded('t', 'native-1')).toBe(true)
+        yield* tracker.end('t', { status: 'interrupted', failure: null, nativeTurnId: 'native-1' })
+        expect(types()).toEqual([])
+      }),
+    )
+
+    it.effect('is stopped at once when its start already came, and ends as interrupted', () =>
+      Effect.gen(function* () {
+        const { tracker, types, stopped } = yield* setup
+        yield* tracker.begin('t', 'turn-1')
+        yield* tracker.started('t', 'native-1')
+        yield* tracker.abandon('t', 'turn-1')
+        expect(stopped).toEqual(['native-1'])
+        expect(types()).toEqual(['turn.started', 'ended:interrupted'])
+        expect(tracker.isEnded('t', 'native-1')).toBe(true)
+      }),
+    )
+
+    it.effect('is stopped when its start lands on the next send, which its own response corrects', () =>
+      Effect.gen(function* () {
+        const { tracker, stopped } = yield* setup
+        yield* tracker.begin('t', 'turn-1')
+        yield* tracker.abandon('t', 'turn-1')
+        yield* tracker.begin('t', 'turn-2')
+        yield* tracker.started('t', 'native-1')
+        yield* tracker.started('t', 'native-2', 'turn-2')
+        expect(stopped).toEqual(['native-1'])
+        expect(tracker.isEnded('t', 'native-1')).toBe(true)
+        expect(tracker.isEnded('t', 'native-2')).toBe(false)
+        expect(tracker.current('t')).toBe('turn-2')
+      }),
+    )
+
+    it.effect('no longer counts once its window passed: a later start is the provider’s own', () =>
+      Effect.gen(function* () {
+        const { tracker, types, stopped } = yield* setup
+        yield* tracker.begin('t', 'turn-1')
+        yield* tracker.abandon('t', 'turn-1')
+        yield* TestClock.adjust('6 minutes')
+        yield* tracker.started('t', 'native-9')
+        expect(stopped).toEqual([])
+        expect(types()).toEqual(['turn.started'])
+        expect(tracker.current('t')).toBe('adopted-1')
+      }),
+    )
+  })
 
   it.effect('drops a terminal that names another native turn', () =>
     Effect.gen(function* () {

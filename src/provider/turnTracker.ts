@@ -2,7 +2,11 @@
 // response and the start notification race to confirm it) is adapted from T3 Code
 // (https://github.com/pingdotgg/t3code), apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts
 // (`pendingRootTurns`, `registerRootTurn`) at commit 5c6f2f12.
+// Stopping a native turn that starts after its run was given up follows
+// apps/server/src/orchestration-v2/ProviderTurnStartService.ts:760-770 (recovering an abandoned
+// provider turn with `interruptTurn`) at the same commit.
 // Copyright (c) 2026 T3 Tools Inc. MIT License; see THIRD_PARTY_NOTICES.md.
+import * as Clock from 'effect/Clock'
 import * as Deferred from 'effect/Deferred'
 import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
@@ -36,9 +40,9 @@ export interface TurnTracker {
    * that turn already closed, the id is remembered as ended, so the turn's later events can't
    * come back as the next turn's, except when an adopted turn already holds that id: no
    * response is coming to correct an adopted turn, so the id is its own. That covers only the
-   * response arriving first: a closed turn's start notification that beats its response is
-   * still adopted by the next turn.
-   * ARCH-4a closes that, since its items and terminals carry the native id.
+   * response arriving first: a closed turn's start notification that beats its response gives
+   * the next turn the wrong id until that turn's own response corrects it; the id it displaces
+   * is then remembered as ended (and stopped, when its send was given up).
    */
   readonly started: (threadId: string, nativeTurnId: string | null, turnId?: TurnId) => Effect.Effect<void>
   /**
@@ -65,8 +69,17 @@ export interface TurnTracker {
    * ends through `end` instead.
    */
   readonly endUnbegun: (threadId: string, turnId: TurnId) => Effect.Effect<void>
-  /** The native send failed: forget the turn without a terminal (the manager rolls back its echo). */
+  /**
+   * The native send failed: forget the turn without a terminal (the manager rolls back its echo).
+   * The provider may still take it: a start that already came is stopped now (its turn ends as
+   * interrupted), and one that comes later is stopped then, through `stopLate`, never adopted.
+   */
   readonly abandon: (threadId: string, turnId: TurnId) => Effect.Effect<void>
+  /**
+   * Whether events of this native turn come too late for the page: the turn already ended here,
+   * or it started after its send was given up. The adapter drops them.
+   */
+  readonly isEnded: (threadId: string, nativeTurnId: string) => boolean
   /** The open turn's id, to stamp items with. */
   readonly current: (threadId: string) => TurnId | null
   /** A turn found already running (opened mid-answer, or after a re-sync). Returns its id, allocating one if new. */
@@ -88,6 +101,12 @@ export type TurnTrackerOptions = {
   readonly emit: (event: ThreadEvent) => Effect.Effect<void>
   /** Ids for adopted turns. Defaults to a `Random`-based UUID, so tests can seed it. */
   readonly allocateId?: Effect.Effect<TurnId>
+  /**
+   * Stops a native turn no app turn owns any more: its send was given up (a start that timed
+   * out) but the provider started it anyway. Runs under the tracker's lock, so it must return
+   * at once: fork the provider call. Null when the provider names no turn ids.
+   */
+  readonly stopLate?: (threadId: string, nativeTurnId: string | null) => Effect.Effect<void>
 }
 
 type OpenTurn = {
@@ -104,6 +123,12 @@ type OpenTurn = {
 /** How many ended native turn ids each thread remembers, to drop their late events. */
 const ENDED_MEMORY = 8
 
+/**
+ * How long after a send is given up its start still counts as late, and is stopped. Past this, a
+ * start with no turn open is the provider's own (a background task waking it) and is adopted.
+ */
+const LATE_START_WINDOW_MS = 5 * 60_000
+
 /** Used when a provider reports a failed turn without saying why. */
 const UNKNOWN_FAILURE: Failure = { class: 'unknown', detail: '', retryable: null, resetAt: null }
 
@@ -111,6 +136,7 @@ export const makeTurnTracker = (options: TurnTrackerOptions): Effect.Effect<Turn
   Effect.gen(function* () {
     const { provider, emit } = options
     const allocateId = options.allocateId ?? randomUuidV4
+    const stopLate = options.stopLate ?? (() => Effect.void)
     const lock = yield* Semaphore.make(1)
     const open = new Map<string, OpenTurn>()
     /** Native ids of the turns that ended on each thread, newest last. */
@@ -124,6 +150,24 @@ export const makeTurnTracker = (options: TurnTrackerOptions): Effect.Effect<Turn
       )
     const hasEnded = (threadId: string, nativeTurnId: string | null | undefined) =>
       nativeTurnId != null && (ended.get(threadId)?.includes(nativeTurnId) ?? false)
+    /** When each thread's given-up sends were given up (epoch ms), oldest first, until their start comes. */
+    const givenUp = new Map<string, ReadonlyArray<number>>()
+    /** Takes the oldest given-up send still within the window; false when there is none. */
+    const takeGivenUp = (threadId: string, now: number) => {
+      const recent = (givenUp.get(threadId) ?? []).filter((at) => now - at <= LATE_START_WINDOW_MS)
+      if (recent.length > 0) givenUp.set(threadId, recent.slice(1))
+      else givenUp.delete(threadId)
+      return recent.length > 0
+    }
+    /** A native turn that started after its send was given up: its events are dropped, and it is stopped. */
+    const stopLateTurn = (threadId: string, nativeTurnId: string | null) =>
+      Effect.gen(function* () {
+        if (nativeTurnId !== null) remember(threadId, nativeTurnId)
+        yield* Effect.logWarning('A turn started after its send was given up; stopping it').pipe(
+          Effect.annotateLogs({ threadId }),
+        )
+        yield* stopLate(threadId, nativeTurnId)
+      })
     const dropped = (what: string, threadId: string) =>
       Effect.logDebug(`Dropped a ${what} for a turn that is not open`).pipe(Effect.annotateLogs({ threadId }))
 
@@ -220,7 +264,7 @@ export const makeTurnTracker = (options: TurnTrackerOptions): Effect.Effect<Turn
       begin,
       started: (threadId, nativeTurnId, turnId) =>
         lock.withPermit(
-          Effect.suspend(() => {
+          Effect.gen(function* () {
             const turn = open.get(threadId)
             if (turnId !== undefined) {
               if (turn?.turnId !== turnId) {
@@ -231,17 +275,28 @@ export const makeTurnTracker = (options: TurnTrackerOptions): Effect.Effect<Turn
                 const ownedByAdopted = turn?.adopted === true && turn.nativeTurnId === nativeTurnId
                 if (nativeTurnId !== null && !ownedByAdopted && !hasEnded(threadId, nativeTurnId))
                   remember(threadId, nativeTurnId)
-                return Effect.void
+                return
               }
               if (nativeTurnId !== null) {
                 // The response is authoritative: an id it names is this turn's, even if remembered as ended.
                 unremember(threadId, nativeTurnId)
+                const displaced = turn.nativeTurnId
                 turn.nativeTurnId = nativeTurnId
+                // The id a start notification gave this turn was another turn's: one whose send was
+                // given up is running unseen, so it is stopped; any other only has its events dropped.
+                if (displaced !== null && displaced !== nativeTurnId) {
+                  if (takeGivenUp(threadId, yield* Clock.currentTimeMillis)) yield* stopLateTurn(threadId, displaced)
+                  else remember(threadId, displaced)
+                }
               }
             } else if (hasEnded(threadId, nativeTurnId)) {
-              return dropped('start', threadId)
+              return yield* dropped('start', threadId)
+            } else if (!turn && takeGivenUp(threadId, yield* Clock.currentTimeMillis)) {
+              // Nothing is open, and a send was given up: this is that send, started late. The page
+              // showed it failed and took the message back, so it is stopped, never adopted.
+              return yield* stopLateTurn(threadId, nativeTurnId)
             }
-            return Effect.asVoid(markStarted(threadId, nativeTurnId))
+            yield* markStarted(threadId, nativeTurnId)
           }),
         ),
       adopt: (threadId, nativeTurnId) => lock.withPermit(markStarted(threadId, nativeTurnId)),
@@ -283,13 +338,21 @@ export const makeTurnTracker = (options: TurnTrackerOptions): Effect.Effect<Turn
         ),
       abandon: (threadId, turnId) =>
         lock.withPermit(
-          Effect.suspend(() => {
+          Effect.gen(function* () {
             const turn = open.get(threadId)
-            if (!turn || turn.turnId !== turnId) return Effect.void
+            if (!turn || turn.turnId !== turnId) return
             open.delete(threadId)
-            return Effect.asVoid(Deferred.fail(turn.started, notRunning('interrupt')))
+            yield* Deferred.fail(turn.started, notRunning('interrupt'))
+            if (turn.phase === 'starting') {
+              givenUp.set(threadId, [...(givenUp.get(threadId) ?? []), yield* Clock.currentTimeMillis])
+              return
+            }
+            // Its start already came, so the page saw it start: it ends here, and it is stopped.
+            yield* emit({ type: 'turn.ended', threadId, turnId, status: 'interrupted', failure: null })
+            yield* stopLateTurn(threadId, turn.nativeTurnId)
           }),
         ),
+      isEnded: hasEnded,
       current: (threadId) => open.get(threadId)?.turnId ?? null,
       failAll: (detail) =>
         lock.withPermit(
