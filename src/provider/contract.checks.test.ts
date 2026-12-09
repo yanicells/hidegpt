@@ -20,7 +20,11 @@ const opened: OpenedThread = {
 const answer = { kind: 'assistant', id: 'a1', text: '', phase: 'final' } as const
 
 const started = (turnId: string): ThreadEvent => ({ type: 'turn.started', threadId: T, turnId })
-const ended = (turnId: string, status: 'completed' | 'failed' = 'completed', failed = status === 'failed') =>
+const ended = (
+  turnId: string,
+  status: 'completed' | 'interrupted' | 'failed' = 'completed',
+  failed = status === 'failed',
+) =>
   ({
     type: 'turn.ended',
     threadId: T,
@@ -55,6 +59,13 @@ describe('contractViolations', () => {
     ).toEqual([])
   })
 
+  it('takes a send stopped before it was sent: it only ends, interrupted, while no turn is open', () => {
+    expect(contractViolations([ended('t1', 'interrupted'), started('t2'), ended('t2')], opened)).toEqual([])
+    expect(contractViolations([started('t1'), ended('t1'), ended('t1', 'interrupted')], opened)).toEqual([
+      't1 ended twice',
+    ])
+  })
+
   it('flags each broken rule', () => {
     expect(contractViolations([started('t1'), ended('t1'), ended('t1')], opened)).toEqual(['t1 ended twice'])
     expect(contractViolations([started('t1'), started('t2'), ended('t2')], opened)).toEqual([
@@ -64,6 +75,9 @@ describe('contractViolations', () => {
       't1 started twice',
     )
     expect(contractViolations([ended('t9')], opened)).toEqual(['t9 ended but no turn was open'])
+    expect(contractViolations([started('t1'), ended('t9', 'interrupted'), ended('t1')], opened)).toEqual([
+      't9 ended but t1 was open',
+    ])
     expect(contractViolations([started('t1'), ended('t1', 'completed', true)], opened)).toHaveLength(1)
     expect(contractViolations([started('t1'), ended('t1', 'failed', false)], opened)).toHaveLength(1)
     expect(contractViolations([started('t1'), upserted('t0'), ended('t1')], opened)).toEqual([

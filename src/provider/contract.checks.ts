@@ -5,7 +5,7 @@ import * as Cause from 'effect/Cause'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 
-import type { TurnId } from './events'
+import type { ThreadEvent, TurnId } from './events'
 import { isThreadEvent, type AdapterEvent, type OpenedThread } from './ProviderAdapter'
 
 /**
@@ -69,8 +69,18 @@ export function judge(broke: string | null, violations: ReadonlyArray<string>, l
 }
 
 /**
+ * A send stopped before the session took it ends unsent (the tracker's `endUnbegun`): its turn
+ * never started, so it ends as interrupted, with no failure, while no other turn is open.
+ */
+const unbegunEnd = (
+  event: Extract<ThreadEvent, { type: 'turn.ended' }>,
+  current: TurnId | undefined,
+  startedIds: ReadonlySet<string>,
+) => current === undefined && !startedIds.has(event.turnId) && event.status === 'interrupted' && event.failure === null
+
+/**
  * The contract every event stream keeps, per thread: turns never overlap, each turn id
- * starts once and ends once, streaming happens inside a turn, an item stamped with a turn
+ * starts once and ends once (or only ends, interrupted, when stopped before it was sent), streaming happens inside a turn, an item stamped with a turn
  * names the open one, and every delta names an item already seen (or says how to create it).
  * An upsert stamped with no turn (history, a request settled after its turn) may come anywhere.
  */
@@ -96,7 +106,8 @@ export function contractViolations(events: ReadonlyArray<AdapterEvent>, opened: 
         break
       case 'turn.ended':
         if (endedIds.has(event.turnId)) violations.push(`${event.turnId} ended twice`)
-        else if (current !== event.turnId) violations.push(`${event.turnId} ended but ${current ?? 'no turn'} was open`)
+        else if (current !== event.turnId && !unbegunEnd(event, current, startedIds))
+          violations.push(`${event.turnId} ended but ${current ?? 'no turn'} was open`)
         if ((event.status === 'failed') !== (event.failure !== null))
           violations.push(`${event.turnId} ended ${event.status} with failure ${JSON.stringify(event.failure)}`)
         endedIds.add(event.turnId)

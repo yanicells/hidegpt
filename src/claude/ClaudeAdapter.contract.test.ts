@@ -72,6 +72,7 @@ const driver: ContractDriver = {
     async function* heldPrompts(source: AsyncIterable<SDKUserMessage>) {
       for await (const message of source) {
         await holding()
+        received.push({ op: 'start' })
         yield message
       }
     }
@@ -84,6 +85,7 @@ const driver: ContractDriver = {
         return fake.sdk.getSessionInfo(...args)
       },
       query: (params) => {
+        if (typeof params.prompt === 'string') received.push({ op: 'start' })
         const prompt = typeof params.prompt === 'string' ? params.prompt : heldPrompts(params.prompt)
         const query = fake.sdk.query({ ...params, prompt })
         const record = fake.queries.at(-1)!

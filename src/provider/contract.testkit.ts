@@ -19,6 +19,7 @@ import {
   type AdapterEvent,
   type OpenedThread,
   type ProviderSession,
+  type SendOptions,
   type TurnSettings,
 } from './ProviderAdapter'
 
@@ -68,6 +69,7 @@ export const SCENARIOS = [
   'multi_turn',
   'turn_interrupt',
   'interrupt_before_start',
+  'stop_before_send',
   'provider_failure',
   'usage_limit',
   'exit_mid_turn',
@@ -108,10 +110,11 @@ export type Passed = { readonly hidden?: ReadonlyArray<string>; readonly kept?: 
 export type PassthroughSource = 'tools' | 'requests' | 'notices' | 'errors' | 'crash'
 
 /**
- * One thing the adapter sent the provider. `target` names the native turn, session or task an
- * interrupt was for; `request` the native request a decision answered.
+ * One thing the adapter sent the provider. `start` is a turn start or prompt; `target` names the
+ * native turn, session or task an interrupt was for; `request` the native request a decision answered.
  */
 export type Received =
+  | { readonly op: 'start' }
   | { readonly op: 'interrupt'; readonly target: string | null }
   | { readonly op: 'approve' | 'decline'; readonly request: string }
 
@@ -245,7 +248,7 @@ type Run = {
    * Sends a message under a fresh app turn id; succeeds once the provider accepted it. This,
    * `respond` and `interrupt` put a failure's sentence on the banner, as app.ts does.
    */
-  readonly send: (text: string, settings?: TurnSettings) => Effect.Effect<TurnId, ProviderError>
+  readonly send: (text: string, settings?: TurnSettings, options?: SendOptions) => Effect.Effect<TurnId, ProviderError>
   readonly respond: (requestId: string, reply: ApprovalReply) => Effect.Effect<void, ProviderError>
   readonly interrupt: (turnId: TurnId) => Effect.Effect<void, ProviderError>
   readonly started: (turnId: TurnId) => boolean
@@ -335,12 +338,12 @@ const open = (driver: ContractDriver) =>
         state = S.showThread(S.adopt(state, provider, reopened, 0), provider, threadId)
         look()
       },
-      send: (text, settings = driver.settings) =>
+      send: (text, settings = driver.settings, options) =>
         Effect.gen(function* () {
           turns += 1
           const turnId = `turn-${turns}`
           const input = { text, images: [], skill: null, clientId: session.messageId() }
-          yield* command(session.send(threadId, turnId, input, settings))
+          yield* command(session.send(threadId, turnId, input, settings, options))
           return turnId
         }),
       respond: (requestId, reply) => command(session.respond(threadId, requestId, reply)),
@@ -379,7 +382,8 @@ const answeredTurn = (run: Run, text: string, answer: string) =>
   })
 
 const interrupts = (run: Run) => run.script.received().filter((item) => item.op === 'interrupt')
-const decisions = (run: Run) => run.script.received().filter((item) => item.op !== 'interrupt')
+const decisions = (run: Run) => run.script.received().filter((item) => item.op === 'approve' || item.op === 'decline')
+const starts = (run: Run) => run.script.received().filter((item) => item.op === 'start')
 
 const agentText = (run: Run) =>
   run
@@ -548,6 +552,24 @@ const SCENARIO_BODIES: Record<ScenarioName, Scenario> = {
       const ended = yield* awaitEnd(run, 'turn-1')
       expect(ended).toMatchObject({ status: 'interrupted', failure: null })
       expect(interrupts(run)).toEqual([{ op: 'interrupt', target: run.script.nativeTurn() }])
+    }),
+
+  // The page stopped the turn before the session took the send (Stop during the hand-off, or the
+  // stop deadline already ended it): it ends as interrupted and nothing reaches the provider.
+  stop_before_send: (run) =>
+    Effect.gen(function* () {
+      const stopped = yield* run.send('Write a long essay', undefined, { stopped: () => true })
+      yield* settle
+      const ends = run.thread().filter((event) => event.type === 'turn.ended' && event.turnId === stopped)
+      expect(ends, 'ends once, as interrupted').toEqual([
+        { type: 'turn.ended', threadId: run.threadId, turnId: stopped, status: 'interrupted', failure: null },
+      ])
+      expect(run.started(stopped), 'never starts').toBe(false)
+      expect(starts(run), 'no turn start or prompt reaches the provider').toEqual([])
+      expect(interrupts(run), 'no stop either: nothing was sent').toEqual([])
+      const next = yield* answeredTurn(run, 'Summarise week 3', 'Week 3 covers attention.')
+      expect(next).toMatchObject({ status: 'completed', failure: null })
+      expect(starts(run), 'the next send starts as usual').toHaveLength(1)
     }),
 
   provider_failure: failureScenario('provider_error'),

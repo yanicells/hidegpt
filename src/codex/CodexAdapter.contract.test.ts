@@ -69,6 +69,7 @@ const driver: ContractDriver = {
             received.push({ op: 'interrupt', target: (params as { turnId: string }).turnId })
           }
           if (method !== 'turn/start') return
+          received.push({ op: 'start' })
           if (refusal !== null) {
             const { text } = refusal
             refusal = null

@@ -145,6 +145,7 @@ const driver: ContractDriver = {
         if (request.method !== 'POST') return []
         const [root, id, action] = request.path.split('/').filter(Boolean)
         if (root === 'session' && action === 'abort') return [{ op: 'interrupt', target: id ?? null }]
+        if (root === 'session' && action === 'prompt_async') return [{ op: 'start' }]
         if (root === 'permission' && action === 'reply') {
           const op = (request.body as { reply: string }).reply === 'reject' ? 'decline' : 'approve'
           return [{ op, request: id ?? '' }]
