@@ -3,7 +3,7 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import type { HideGptApi, MenuAction } from '../../shared/api'
@@ -62,10 +62,15 @@ async function mountDocument() {
     dispatch: async () => ({ ok: true }),
     platform: 'darwin',
   } as Partial<HideGptApi> as HideGptApi
-  render(<App />)
+  // Mounted where index.html mounts it: print.css keeps #root and drops whatever is portalled beside it.
+  const container = document.body.appendChild(Object.assign(document.createElement('div'), { id: 'root' }))
+  render(<App />, { container })
   // The find bar is open too: it floats over the canvas and must not print either.
   await act(async () => send('find'))
   await screen.findByTestId('find-bar')
+  // And a dialog, portalled over everything.
+  fireEvent.keyDown(window, { key: '/', code: 'Slash', metaKey: true })
+  await screen.findByTestId('shortcuts-dialog')
 }
 
 describe('print', () => {
@@ -78,11 +83,14 @@ describe('print', () => {
 
     const shown: string[] = []
     for (let node: Element = paper; node !== document.body; node = node.parentElement!) {
+      // The page's own ancestors print; everything beside them does not.
+      expect(node.matches(hidden)).toBe(false)
       for (const sibling of node.parentElement!.children) {
         if (sibling !== node && !sibling.matches(hidden)) shown.push(sibling.outerHTML.slice(0, 80))
       }
     }
     expect(shown).toEqual([])
+    expect(screen.getByTestId('shortcuts-dialog').closest('body > *')?.matches(hidden)).toBe(true)
 
     for (const control of ['.page-sheets', '.load-older', '.composer-wrap']) {
       expect(paper.querySelector(control)?.matches(hidden)).toBe(true)

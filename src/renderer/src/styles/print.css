@@ -28,6 +28,12 @@
     display: none !important;
   }
 
+  /* Whatever is open over the page (a menu, dialog, tooltip or the find card's menu)
+     is portalled beside the app, so Cmd+P with it open still prints the page alone. */
+  body > :not(#root) {
+    display: none !important;
+  }
+
   html,
   body,
   #root,
