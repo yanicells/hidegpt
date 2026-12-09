@@ -1,8 +1,8 @@
 {
   "measured": {
-    "commit": "c494bc6",
-    "when": "2026-11-27",
-    "runs": 4
+    "commit": "6ebc3f7",
+    "when": "2026-12-09",
+    "runs": 3
   },
   "options": {
     "docs": 500,
@@ -12,21 +12,21 @@
   "metrics": {
     "open.commits": {
       "low": 12,
-      "high": 14,
+      "high": 13,
       "min": 10,
-      "max": 16
+      "max": 15
     },
     "stream300.recalcs": {
-      "low": 725,
-      "high": 733,
-      "min": 652,
-      "max": 807
+      "low": 730,
+      "high": 734,
+      "min": 657,
+      "max": 808
     },
     "stream300.renders": {
-      "low": 62893,
-      "high": 69024,
-      "min": 56603,
-      "max": 75927
+      "low": 65963,
+      "high": 69347,
+      "min": 59366,
+      "max": 76282
     },
     "stream300.renders_per_commit_p50": {
       "low": 7,
@@ -37,10 +37,10 @@
       "slack": 0
     },
     "stream300.box_reads": {
-      "low": 64920,
-      "high": 66212,
-      "min": 58428,
-      "max": 72834
+      "low": 63093,
+      "high": 64970,
+      "min": 56783,
+      "max": 71467
     },
     "type_idle300.recalcs": {
       "low": 61,
@@ -61,10 +61,10 @@
       "max": 98700
     },
     "scroll300.commits": {
-      "low": 128,
-      "high": 200,
-      "min": 96,
-      "max": 250,
+      "low": 149,
+      "high": 213,
+      "min": 111,
+      "max": 267,
       "headroom": 0.25
     },
     "load_all.renders": {
@@ -80,10 +80,10 @@
       "max": 1218.1
     },
     "reopen.renders": {
-      "low": 8065,
-      "high": 8119,
-      "min": 7258,
-      "max": 8931
+      "low": 8056,
+      "high": 8074,
+      "min": 7250,
+      "max": 8882
     },
     "mem_home.dom_nodes": {
       "low": 8281,
@@ -92,36 +92,36 @@
       "max": 9110
     },
     "session.ipc_kb": {
-      "low": 10018.3,
-      "high": 10206.4,
-      "min": 9016.4,
-      "max": 11227
+      "low": 9991.3,
+      "high": 10205.4,
+      "min": 8992.2,
+      "max": 11226
     },
     "static.main_js_kb": {
-      "low": 2352.9,
-      "high": 2352.9,
-      "min": 2117.6,
-      "max": 2588.3
+      "low": 1114.7,
+      "high": 1114.7,
+      "min": 1003.2,
+      "max": 1226.3
     },
     "static.renderer_css_kb": {
-      "low": 73.1,
-      "high": 73.1,
-      "min": 65.8,
-      "max": 80.5,
+      "low": 68.3,
+      "high": 68.3,
+      "min": 61.4,
+      "max": 75.2,
       "ratchet": true
     },
     "static.renderer_entry_js_kb": {
-      "low": 569.9,
-      "high": 569.9,
-      "min": 512.9,
+      "low": 574.2,
+      "high": 574.2,
+      "min": 516.8,
       "max": 500,
       "cap": 500,
       "waiting": "#88"
     },
     "static.renderer_woff_files": {
-      "low": 36,
-      "high": 36,
-      "min": 32,
+      "low": 0,
+      "high": 0,
+      "min": 0,
       "max": 0,
       "cap": 0
     }
