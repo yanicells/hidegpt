@@ -1,48 +1,310 @@
-import type { Model } from '../generated/codex/v2/Model'
-import type { Project } from '../generated/codex/v2/Project'
-import type { Thread } from '../generated/codex/v2/Thread'
-
 import { readFileSync } from 'node:fs'
 import { basename, dirname, extname } from 'node:path'
 
-import type { Block, PendingApproval, UserBlock } from '../codex/blocks'
-import type {
-  OpenMessage,
-  OpenMessagePart,
-  OpenPromptPart,
-  OpenSkill,
-  OpenProviderModel,
-  OpenSession,
-  PermissionAsked,
-  QuestionAsked,
-} from './client'
+import * as Option from 'effect/Option'
+import * as Schema from 'effect/Schema'
 
-export function splitModelId(id: string): { providerID: string; modelID: string } {
+import type {
+  Agent,
+  FilePartInput,
+  GlobalSession,
+  Message,
+  Part,
+  PermissionRequest,
+  Project,
+  Provider,
+  QuestionRequest,
+  TextPartInput,
+  ToolPart,
+} from '@opencode-ai/sdk/v2/client'
+
+import { requestTitle, toolTitle } from '../provider/toolTitles'
+import type { Failure, FailureClass, ToolKind } from '../provider/events'
+import { failureOf } from '../provider/failure'
+import type {
+  ApprovalBlock,
+  Block,
+  CalloutBlock,
+  DocSummary,
+  ModelOption,
+  ModeOption,
+  ProjectSummary,
+  UserBlock,
+} from '../shared/model'
+
+/**
+ * Pure mapping from OpenCode's SDK types to HideGPT's domain model: messages
+ * to blocks, sessions to documents, providers to models, pending requests to
+ * approval blocks. No I/O except reading an attached image or skill file.
+ */
+
+export type MessageWithParts = { readonly info: Message; readonly parts: ReadonlyArray<Part> }
+
+/** `providerID/modelID`, the id the toolbar shows and sends back. */
+export const modelKey = (providerID: string, modelID: string) => `${providerID}/${modelID}`
+
+export function splitModelKey(id: string): { providerID: string; modelID: string } | null {
   const slash = id.indexOf('/')
-  if (slash === -1) return { providerID: '', modelID: id }
+  if (slash <= 0 || slash === id.length - 1) return null
   return { providerID: id.slice(0, slash), modelID: id.slice(slash + 1) }
 }
 
-export function preferredDefault(defaults: Record<string, string>, available: string[]): string | null {
-  const exact = Object.entries(defaults).find(([provider, model]) => available.includes(`${provider}/${model}`))
-  return exact ? `${exact[0]}/${exact[1]}` : null
+export function toModels(
+  providers: ReadonlyArray<Provider>,
+  defaults: Readonly<Record<string, string>>,
+): ModelOption[] {
+  const models: ModelOption[] = []
+  for (const provider of providers) {
+    for (const [id, model] of Object.entries(provider.models)) {
+      models.push({
+        id: modelKey(provider.id, id),
+        label: model.name || id,
+        efforts: [],
+        defaultEffort: null,
+        serviceTiers: [],
+        isDefault: false,
+      })
+    }
+  }
+  const preferred = Object.entries(defaults)
+    .map(([provider, model]) => modelKey(provider, model))
+    .find((key) => models.some((model) => model.id === key))
+  return models.map((model) => (model.id === preferred ? { ...model, isDefault: true } : model))
 }
 
-export function messageText(message: OpenMessage, separator: string): string {
-  return message.parts
-    .filter((part) => part.type === 'text' && !part.synthetic)
-    .map((part) => part.text ?? '')
+/** Primary agents the person can pick; subagents and the read-only planner stay hidden. */
+export function toModes(agents: ReadonlyArray<Agent>): ModeOption[] {
+  return agents
+    .filter((agent) => agent.mode !== 'subagent' && agent.name.toLowerCase() !== 'plan')
+    .map((agent) => ({ id: agent.name, label: agent.name }))
+}
+
+export const defaultMode = (modes: ReadonlyArray<ModeOption>): string | null =>
+  modes.find((mode) => mode.id === 'build')?.id ?? modes[0]?.id ?? null
+
+/**
+ * Projects carry no display name of their own, only a hash id and a worktree
+ * path, so folders are named after their directory. The `global` project
+ * (worktree `/`) is skipped so its sessions list as loose documents.
+ */
+export function toProjects(projects: ReadonlyArray<Project>): ProjectSummary[] {
+  return projects.flatMap((project) => {
+    const folder = project.worktree.replace(/\/+$/, '').split('/').pop()
+    if (project.id === 'global' || !folder) return []
+    return [{ id: project.id, name: project.name || folder, roots: [{ path: project.worktree }] }]
+  })
+}
+
+export function toDoc(session: GlobalSession): DocSummary {
+  const updated = session.time.updated || session.time.created
+  const title = namedTitle(session.title)
+  return {
+    id: session.id,
+    name: title,
+    preview: title ?? 'Untitled document',
+    updatedAt: Math.floor(updated / 1000),
+    cwd: session.directory,
+    projectId: session.projectID === 'global' ? null : session.projectID || null,
+  }
+}
+
+const visibleText = (part: Part): part is Extract<Part, { type: 'text' }> =>
+  part.type === 'text' && !part.synthetic && !part.ignored
+
+export function messageText(parts: ReadonlyArray<Part>, separator: string): string {
+  return parts
+    .filter(visibleText)
+    .map((part) => part.text)
     .filter(Boolean)
     .join(separator)
 }
 
+/** Agent text is its visible text parts joined like paragraphs; reasoning never shows. */
+export const joinAgentText = (texts: Iterable<string>) => [...texts].filter(Boolean).join('\n\n')
+
 const SKILL_TAG = /^<skill_content name="([^"]+)">/
-const IMAGE_TYPES: Record<string, string> = {
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.gif': 'image/gif',
-  '.webp': 'image/webp',
+
+export function userBlock(id: string, parts: ReadonlyArray<Part>): UserBlock | null {
+  const images: string[] = []
+  const skills: string[] = []
+  for (const part of parts) {
+    if (part.type === 'file' && part.mime.startsWith('image/')) images.push(part.url)
+    const skill = part.type === 'text' && part.synthetic ? SKILL_TAG.exec(part.text)?.[1] : undefined
+    if (skill) skills.push(skill)
+  }
+  const text = messageText(parts, '\n')
+  if (!text && !images.length && !skills.length) return null
+  return { kind: 'user', id, text, ...(images.length ? { images } : {}), ...(skills.length ? { skills } : {}) }
+}
+
+/**
+ * OpenCode's built-in tools by kind; null draws no callout (the question tool, whose
+ * card shows it, and the to-do list). Kinds follow T3 Code
+ * (packages/provider-opencode/src/server/toolItems.ts, openCodeToolProjectionKind) at commit 5c6f2f12.
+ * Copyright (c) 2026 T3 Tools Inc. MIT License; see THIRD_PARTY_NOTICES.md.
+ */
+const BUILT_IN_TOOLS = new Map<string, ToolKind | null>([
+  ['bash', 'command'],
+  ['edit', 'file_change'],
+  ['write', 'file_change'],
+  ['patch', 'file_change'],
+  ['apply_patch', 'file_change'],
+  ['multiedit', 'file_change'],
+  ['read', 'file_read'],
+  ['glob', 'file_search'],
+  ['grep', 'file_search'],
+  ['list', 'file_search'],
+  ['lsp', 'file_search'],
+  ['webfetch', 'web_fetch'],
+  ['websearch', 'web_search'],
+  ['codesearch', 'web_search'],
+  ['task', 'subagent'],
+  ['question', null],
+  ['todowrite', null],
+  ['todoread', null],
+])
+
+/**
+ * The kind of step a tool part is, or null when it draws no callout. OpenCode names a
+ * connected app's tool `{server}_{tool}` (`notion_search`), so any other name with an
+ * underscore is one.
+ */
+function toolKind(name: string): ToolKind | null {
+  const normalized = name.toLowerCase()
+  const builtIn = BUILT_IN_TOOLS.get(normalized)
+  if (builtIn !== undefined) return builtIn
+  return normalized.startsWith('mcp__') || normalized.includes('_') ? 'mcp_tool' : 'other'
+}
+
+/**
+ * A `read` result without OpenCode's `<path>…<type>…<content>` envelope.
+ * Adapted from T3 Code (packages/provider-opencode/src/server/toolItems.ts, nativeReadOutput) at commit 5c6f2f12.
+ * Copyright (c) 2026 T3 Tools Inc. MIT License; see THIRD_PARTY_NOTICES.md.
+ */
+function readOutput(output: string): string {
+  const header = /^<path>[^\r\n]+<\/path>\r?\n<type>(directory|file)<\/type>\r?\n/.exec(output)
+  if (header === null) return output
+  const body = output.slice(header[0].length)
+  // File lines are numbered; only a closing tag on its own line ends the envelope.
+  const envelope =
+    header[1] === 'directory'
+      ? /^<entries>\r?\n([\s\S]*?)\r?\n<\/entries>(?=\r?\n|$)/.exec(body)
+      : /^<content>(?:\r?\n)?([\s\S]*?)\r?\n<\/content>(?=\r?\n|$)/.exec(body)
+  // OpenCode can append instructions after the envelope; keep that suffix verbatim.
+  return envelope === null ? output : envelope[1] + body.slice(envelope[0].length)
+}
+
+/** A subtask's description, cut short like a Claude card's preview. */
+const clip = (text: string) => (text.length > 200 ? `${text.slice(0, 199).trimEnd()}…` : text)
+
+/**
+ * A tool part as a callout, or null for a tool the page does not show. A pending or
+ * running step says so and shows nothing yet; a finished one shows its output, and a
+ * failed one says so, never with the tool's own error text.
+ */
+export function toolCallout(part: ToolPart): CalloutBlock | null {
+  const kind = toolKind(part.tool)
+  if (!kind) return null
+  const state = part.state
+  const status = state.status === 'completed' ? 'completed' : state.status === 'error' ? 'failed' : 'running'
+  const title = toolTitle(kind, status, part.tool)
+  // A subtask shows its short description, never its brief or its report (which carries
+  // OpenCode's `<task_metadata>` session id), as on Claude.
+  if (kind === 'subagent') {
+    const description = state.input.description
+    return { kind: 'callout', id: part.id, title, body: typeof description === 'string' ? clip(description) : '' }
+  }
+  const output = state.status !== 'completed' ? '' : kind === 'file_read' ? readOutput(state.output) : state.output
+  return { kind: 'callout', id: part.id, title, body: output.slice(0, 2000) }
+}
+
+export function blocksFromMessages(messages: ReadonlyArray<MessageWithParts>): Block[] {
+  const blocks: Block[] = []
+  for (const message of messages) {
+    if (message.info.role === 'user') {
+      const block = userBlock(message.info.id, message.parts)
+      if (block) blocks.push(block)
+      continue
+    }
+    const text = messageText(message.parts, '\n\n')
+    if (text) blocks.push({ kind: 'agent', id: message.info.id, text })
+    for (const part of message.parts) {
+      const callout = part.type === 'tool' ? toolCallout(part) : null
+      if (callout) blocks.push(callout)
+    }
+  }
+  return blocks
+}
+
+/**
+ * OpenCode titles every new session `New session - <ISO time>` (or `Child session - …`) until its
+ * title step renames it. The same pattern OpenCode itself uses to detect the default.
+ */
+const DEFAULT_TITLE = /^(New session - |Child session - )\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
+
+/** The title OpenCode gave the session, or null while it still has none (empty or the default). */
+export const namedTitle = (title: string | undefined): string | null => {
+  const trimmed = title?.trim()
+  return trimmed && !DEFAULT_TITLE.test(trimmed) ? trimmed : null
+}
+
+/** The session's title; never its first message, which reads as what was asked. */
+export const sessionTitle = (title: string | undefined): string => namedTitle(title) ?? 'Untitled document'
+
+export const permissionBlockId = (requestId: string) => `approval-${requestId}`
+
+/**
+ * The kind of step an OpenCode permission asks for, so its card asks in the same
+ * words as a Claude one (`requestTitle`); never the permission's own name.
+ * Adapted from T3 Code (packages/provider-opencode/src/server/adapter.ts, openCodePermissionRequestKind)
+ * at commit 5c6f2f12.
+ * Copyright (c) 2026 T3 Tools Inc. MIT License; see THIRD_PARTY_NOTICES.md.
+ */
+function permissionKind(permission: string): ToolKind {
+  const normalized = permission.toLowerCase()
+  if (['edit', 'write', 'patch', 'apply_patch'].includes(normalized)) return 'file_change'
+  if (['read', 'glob', 'grep', 'list', 'lsp', 'external_directory'].includes(normalized)) return 'file_read'
+  if (normalized === 'bash') return 'command'
+  if (normalized === 'webfetch' || normalized === 'websearch' || normalized === 'codesearch') return 'web_search'
+  return 'other'
+}
+
+/** A permission the server asks for, as a suggestion card that quotes what it would touch. */
+export function permissionBlock(request: PermissionRequest): ApprovalBlock {
+  return {
+    kind: 'approval',
+    id: permissionBlockId(request.id),
+    suggestion: 'add',
+    title: requestTitle(permissionKind(request.permission)),
+    body: request.patterns.join(', '),
+    fields: [],
+    questions: [],
+    resolved: null,
+  }
+}
+
+export const questionId = (index: number) => `q${index}`
+
+export function questionBlock(request: QuestionRequest): ApprovalBlock {
+  return {
+    kind: 'approval',
+    id: permissionBlockId(request.id),
+    suggestion: 'question',
+    title: 'Needs your reply',
+    body:
+      request.questions
+        .map((question) => question.question)
+        .filter(Boolean)
+        .join('\n') || 'Continue?',
+    fields: [],
+    questions: request.questions.map((question, index) => ({
+      id: questionId(index),
+      question: question.question || question.header,
+      options: question.options.map((option) => option.label),
+      allowText: question.options.length === 0 || question.custom !== false,
+    })),
+    resolved: null,
+  }
 }
 
 /**
@@ -50,7 +312,7 @@ const IMAGE_TYPES: Record<string, string> = {
  * injects skills. Synthetic parts never render, but the name is read back so
  * the page can still show which skill a question used.
  */
-export function skillPart(skill: OpenSkill): OpenPromptPart {
+export function skillPart(skill: { name: string; location: string; content: string }): TextPartInput {
   const base = skill.location.startsWith('/') ? `Base directory for this skill: ${dirname(skill.location)}\n\n` : ''
   return {
     type: 'text',
@@ -59,8 +321,16 @@ export function skillPart(skill: OpenSkill): OpenPromptPart {
   }
 }
 
+const IMAGE_TYPES: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+}
+
 /** Inlines a saved image as a data URL so the server needs no file access. */
-export function imagePart(path: string): OpenPromptPart {
+export function imagePart(path: string): FilePartInput {
   const mime = IMAGE_TYPES[extname(path).toLowerCase()] ?? 'image/png'
   return {
     type: 'file',
@@ -70,185 +340,54 @@ export function imagePart(path: string): OpenPromptPart {
   }
 }
 
-export function userBlock(message: OpenMessage): UserBlock | null {
-  const block: UserBlock = { kind: 'user', id: message.info.id, text: messageText(message, '\n') }
-  for (const part of message.parts) {
-    if (part.type === 'file' && part.url && part.mime?.startsWith('image/')) (block.images ??= []).push(part.url)
-    const skill = part.type === 'text' && part.synthetic ? SKILL_TAG.exec(part.text ?? '')?.[1] : undefined
-    if (skill) (block.skills ??= []).push(skill)
-  }
-  return block.text || block.images || block.skills ? block : null
+/** The fields of an OpenCode session error's `data` that Docs reads. */
+const ProviderErrorData = Schema.Struct({
+  message: Schema.optionalKey(Schema.String),
+  statusCode: Schema.optionalKey(Schema.Number),
+  responseBody: Schema.optionalKey(Schema.String),
+})
+const decodeProviderErrorData = Schema.decodeUnknownOption(ProviderErrorData)
+
+type ProviderErrorPayload = { readonly name: string; readonly data?: unknown } | undefined
+
+const errorData = (error: ProviderErrorPayload) =>
+  Option.getOrElse(decodeProviderErrorData(error?.data), (): typeof ProviderErrorData.Type => ({}))
+
+/**
+ * The model provider's error as one line, for the log only: it can name the vendor
+ * and carry URLs (OpenCode stores `<none>` when it could not read the provider's body).
+ * Adapted from T3 Code (packages/provider-opencode/src/server/providerErrorMessage.ts) at commit 8a14762c.
+ * Copyright (c) 2026 T3 Tools Inc. MIT License; see THIRD_PARTY_NOTICES.md.
+ */
+function readableProviderError(error: ProviderErrorPayload): string {
+  if (!error) return 'No error was given.'
+  const data = errorData(error)
+  const message = data.message?.trim() ?? ''
+  if (message && message.toLowerCase() !== '<none>') return message
+  const status = data.statusCode
+  const title = data.responseBody
+    ?.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1]
+    ?.replace(/\s+/g, ' ')
+    .trim()
+  if (title) return status !== undefined ? `${title} (HTTP ${status}).` : title
+  if (status !== undefined) return `The request failed (HTTP ${status}).`
+  return message ? 'The request failed with no error message.' : error.name
 }
 
-export function toolCallout(part: OpenMessagePart): Block {
-  const state = part.state
-  const status = state?.status ?? ''
-  const output = typeof state?.output === 'string' ? state.output : ''
-  const body = output ? output.slice(0, 2000) : status
-  return {
-    kind: 'callout',
-    id: part.id,
-    title: part.tool ? `Ran ${part.tool}` : 'Tool',
-    body,
-  }
+/**
+ * The class of a session error, from its name and HTTP status: a 429 is a usage
+ * limit, as in T3 Code (packages/provider-opencode/src/server/adapter.ts, `session.error`).
+ */
+function providerFailureClass(error: ProviderErrorPayload): FailureClass {
+  if (!error) return 'unknown'
+  const status = errorData(error).statusCode
+  if (error.name === 'ProviderAuthError' || status === 401 || status === 403) return 'auth'
+  if (status === 429) return 'usage_limit'
+  if (error.name === 'APIError' || (status !== undefined && status >= 500)) return 'provider_error'
+  if (error.name === 'ContextOverflowError' || error.name === 'MessageOutputLengthError') return 'validation_error'
+  return 'unknown'
 }
 
-export function joinParts(parts: Map<string, string>): string {
-  return [...parts.values()].join('\n\n')
-}
-
-export function applyStreamText(blocks: Block[], messageId: string, text: string): Block[] {
-  const index = blocks.findIndex((block) => block.id === messageId)
-  if (index === -1) return [...blocks, { kind: 'agent', id: messageId, text }]
-  const current = blocks[index]
-  if (current.kind !== 'agent') return blocks
-  if (current.text === text) return blocks
-  const next = blocks.slice()
-  next[index] = { ...current, text }
-  return next
-}
-
-export function upsertCallout(blocks: Block[], callout: Block): Block[] {
-  const index = blocks.findIndex((block) => block.id === callout.id)
-  if (index === -1) return [...blocks, callout]
-  const next = blocks.slice()
-  next[index] = callout
-  return next
-}
-
-export function blocksFromMessages(messages: OpenMessage[]): Block[] {
-  const blocks: Block[] = []
-  for (const message of messages) {
-    if (message.info.role === 'user') {
-      const block = userBlock(message)
-      if (block) blocks.push(block)
-      continue
-    }
-    const text = messageText(message, '\n\n')
-    if (text) blocks.push({ kind: 'agent', id: message.info.id, text })
-    for (const part of message.parts) {
-      if (part.type === 'tool') blocks.push(toolCallout(part))
-    }
-  }
-  return blocks
-}
-
-export function sessionTitle(title: string | undefined, messages: OpenMessage[]): string {
-  if (title?.trim()) return title.trim()
-  const firstUser = messages.find((message) => message.info.role === 'user')
-  const text = firstUser ? messageText(firstUser, '\n') : ''
-  return text.split('\n')[0]?.trim() || 'Untitled document'
-}
-
-export function permissionApproval(request: PermissionAsked, sessionId: string | null): PendingApproval {
-  const patterns = request.patterns?.length ? `: ${request.patterns.join(', ')}` : ''
-  return {
-    kind: 'approval',
-    id: `approval-${request.id}`,
-    requestId: request.id,
-    method: 'opencode/permission',
-    title: `Allow ${request.permission}${patterns}?`,
-    body: 'The assistant is asking for extra access.',
-    resolved: null,
-    extra: { requestId: request.id, sessionId },
-    drafts: {},
-  }
-}
-
-export function questionApproval(request: QuestionAsked, sessionId: string | null): PendingApproval {
-  const questions = request.questions.map((question, index) => ({
-    id: `q${index}`,
-    header: question.header,
-    question: question.question,
-    isOther: question.options.length === 0,
-    isSecret: false,
-    options: question.options.map((option) => ({ label: option.label, description: option.description })),
-  }))
-  return {
-    kind: 'approval',
-    id: `approval-${request.id}`,
-    requestId: request.id,
-    method: 'opencode/question',
-    title: 'The assistant needs input',
-    body:
-      request.questions
-        .map((question) => question.question)
-        .filter(Boolean)
-        .join('\n') || 'Continue?',
-    resolved: null,
-    extra: { requestId: request.id, sessionId, questions },
-    drafts: {},
-  }
-}
-
-export function toCodexThread(session: OpenSession): Thread {
-  const at = Math.floor((session.time.updated || session.time.created || Date.now()) / 1000)
-  const created = Math.floor((session.time.created || Date.now()) / 1000)
-  return {
-    id: session.id,
-    extra: null,
-    sessionId: session.id,
-    forkedFromId: null,
-    parentThreadId: null,
-    preview: session.title || 'Untitled document',
-    ephemeral: false,
-    section: null,
-    sectionEnteredAt: null,
-    projectId: session.projectID === 'global' ? null : session.projectID || null,
-    historyMode: 'legacy',
-    modelProvider: 'openai',
-    model: null,
-    reasoningEffort: null,
-    createdAt: created,
-    updatedAt: at,
-    recencyAt: at,
-    status: { type: 'notLoaded' },
-    path: null,
-    cwd: session.directory,
-    cliVersion: '0',
-    source: 'vscode',
-    canAcceptDirectInput: true,
-    threadSource: null,
-    agentNickname: null,
-    agentRole: null,
-    gitInfo: null,
-    name: session.title || null,
-    turns: [],
-  }
-}
-
-export function toCodexModel(model: OpenProviderModel, index: number): Model {
-  return {
-    id: `${model.providerID}/${model.id}`,
-    model: `${model.providerID}/${model.id}`,
-    upgrade: null,
-    upgradeInfo: null,
-    availabilityNux: null,
-    displayName: model.name,
-    description: '',
-    modelSpecialty: null,
-    hidden: false,
-    supportedReasoningEfforts: [],
-    defaultReasoningEffort: 'medium',
-    inputModalities: [],
-    supportsPersonality: true,
-    multiAgentVersion: null,
-    additionalSpeedTiers: [],
-    serviceTiers: [],
-    defaultServiceTier: null,
-    isDefault: index === 0,
-  }
-}
-
-export function toCodexProject(project: { id: string; name: string; worktree?: string }): Project {
-  return {
-    id: project.id,
-    name: project.name,
-    roots: project.worktree ? [{ path: project.worktree }] : [],
-    metadata: {},
-    position: 0,
-    recencyAt: null,
-    createdAt: 0,
-    updatedAt: 0,
-  }
-}
+/** Why a session failed: a class Docs words itself, with the provider's text (redacted) for the log. */
+export const providerFailure = (error: ProviderErrorPayload): Failure =>
+  failureOf(providerFailureClass(error), readableProviderError(error))
