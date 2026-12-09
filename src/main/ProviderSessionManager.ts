@@ -9,6 +9,7 @@ import * as FiberHandle from 'effect/FiberHandle'
 import * as FiberMap from 'effect/FiberMap'
 import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
+import * as Ref from 'effect/Ref'
 import * as Schedule from 'effect/Schedule'
 import * as Stream from 'effect/Stream'
 import * as SubscriptionRef from 'effect/SubscriptionRef'
@@ -25,7 +26,14 @@ import {
   ProviderNotReadyError,
   type Rejection,
 } from '../provider/errors'
-import { describeFailure, logDefects, newReportId, reportDefect, reportError } from '../provider/DefectReport'
+import {
+  describeFailure,
+  type FailureReport,
+  logDefects,
+  newReportId,
+  reportDefect,
+  reportError,
+} from '../provider/DefectReport'
 import { forkObserved, observed, undoOnFailure } from '../provider/observed'
 import type { AdapterEvent, CatalogPart, OpenedThread, ProviderSession } from '../provider/ProviderAdapter'
 import { isThreadEvent } from '../provider/ProviderAdapter'
@@ -135,7 +143,9 @@ export const make = (options: ManagerOptions) =>
     /** A dead or wedged connection: logged under a report id, and the library shows it reconnecting. */
     const connectionLost = (id: ProviderId, error: ProviderError) =>
       Effect.flatMap(reportError('Connection lost', error), (reportId) =>
-        update((current) => S.connectionLost(current, id, withReport(presentError(error, 'connect'), reportId))),
+        update((current) => S.connectionLost(current, id, withReport(presentError(error), reportId))).pipe(
+          Effect.as({ error, reportId }),
+        ),
       )
     const active = Effect.map(read, (current) => current.active)
     const now = Clock.currentTimeMillis
@@ -228,36 +238,47 @@ export const make = (options: ManagerOptions) =>
       )
 
     const supervise = (id: ProviderId) =>
-      connectOnce(id).pipe(
-        // Only a dead or wedged process is worth restarting; a missing binary or a bad config is not,
-        // and is shown once, by the catch below.
-        // oxlint-disable-next-line hidegpt/no-unobserved-effect -- only logs a typed error; the catchCause below handles a defect
-        Effect.tapError((error) => (endsConnection(error) ? connectionLost(id, error) : Effect.void)),
-        Effect.retry({ schedule: RESTART_SCHEDULE, while: endsConnection }),
-        Effect.tap((error) => connectionLost(id, error)),
-        Effect.forever,
-        // Anything else, a defect included, leaves the library in error; the next command or
-        // library switch connects it again. The shown document is marked stale either way.
-        Effect.catchCause((cause) => {
-          if (Cause.hasInterrupts(cause)) return Effect.interrupt
-          return describeFailure(cause).pipe(
-            // One update, so no snapshot shows the library reconnecting first.
-            Effect.flatMap((report) => {
-              const error = presentReport(report, 'connect')
-              return update((current) =>
-                S.updateLibrary(S.connectionLost(current, id, error), id, (lib) => ({
-                  ...lib,
-                  status: 'error',
-                  error,
-                  connectFailure: report,
-                  opening: null,
-                })),
-              )
-            }),
-          )
-        }),
-        Effect.annotateLogs({ provider: id }),
-      )
+      Effect.gen(function* () {
+        // The last lost connection, as logged. When the restarts run out, the banner reuses its
+        // report id instead of logging the same failure twice.
+        const lastLost = yield* Ref.make<FailureReport | null>(null)
+        const lost = (error: ProviderError) =>
+          Effect.flatMap(connectionLost(id, error), (report) => Ref.set(lastLost, report))
+        return yield* connectOnce(id).pipe(
+          // Only a dead or wedged process is worth restarting; a missing binary or a bad config is not,
+          // and is shown once, by the catch below.
+          // oxlint-disable-next-line hidegpt/no-unobserved-effect -- only logs a typed error; the catchCause below handles a defect
+          Effect.tapError((error) => (endsConnection(error) ? lost(error) : Effect.void)),
+          Effect.retry({ schedule: RESTART_SCHEDULE, while: endsConnection }),
+          Effect.tap(lost),
+          Effect.forever,
+          // Anything else, a defect included, leaves the library in error; the next command or
+          // library switch connects it again. The shown document is marked stale either way.
+          Effect.catchCause((cause) => {
+            if (Cause.hasInterrupts(cause)) return Effect.interrupt
+            return Ref.get(lastLost).pipe(
+              Effect.flatMap((last) =>
+                last && !Cause.hasDies(cause) && Cause.squash(cause) === last.error
+                  ? Effect.succeed(last)
+                  : describeFailure(cause),
+              ),
+              // One update, so no snapshot shows the library reconnecting first.
+              Effect.flatMap((report) => {
+                const error = presentReport(report, 'connect')
+                return update((current) =>
+                  S.updateLibrary(S.connectionLost(current, id, error), id, (lib) => ({
+                    ...lib,
+                    status: 'error',
+                    error,
+                    connectFailure: report,
+                    opening: null,
+                  })),
+                )
+              }),
+            )
+          }),
+        )
+      }).pipe(Effect.annotateLogs({ provider: id }))
 
     /** After a (re)connect the document on screen reloads from the provider. */
     const reloadDisplayed = (id: ProviderId, session: ProviderSession) =>

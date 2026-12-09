@@ -15,7 +15,7 @@ import { makeFakeClaude } from '../claude/FakeClaude'
 import * as CodexAdapter from '../codex/CodexAdapter'
 import { agentItem, makeFakeCodex, rpcFailure, stubTurn, userItem, type FakeCodexOptions } from '../codex/FakeCodex'
 import { describeFailure } from '../provider/DefectReport'
-import { ProviderRequestError, ProviderTimeoutError } from '../provider/errors'
+import { ProcessExitedError, ProviderRequestError, ProviderTimeoutError } from '../provider/errors'
 import { fromLegacy, type LegacyProviderAdapter } from '../provider/legacyEvents'
 import type { Snapshot } from '../shared/model'
 import { layerAdapters, layerLoaders } from './ProviderRegistry'
@@ -476,6 +476,25 @@ describe('ProviderSessionManager', () => {
       expect((yield* manager.snapshot).route).toEqual({ kind: 'doc', threadId: 'thr_1' })
     }),
   )
+
+  it.effect('once its restarts run out, a lost connection says Docs stopped, under the id it was logged with', () => {
+    const { logged, layer } = captureWarnings()
+    return Effect.gen(function* () {
+      const dying: LegacyProviderAdapter = {
+        ...CodexAdapter.make(makeFakeCodex().connect),
+        openSession: Effect.fail(new ProcessExitedError({ provider: 'codex', code: 1, signal: null })),
+      }
+      const manager = yield* Manager.make({ defaultCwd: () => '/tmp/docs', openExternal: () => Effect.void }).pipe(
+        Effect.provide(layerAdapters({ codex: fromLegacy(dying) })),
+      )
+      yield* manager.start('codex')
+      // A first try and six restarts, each logged once.
+      for (let restart = 0; restart < 8; restart++) yield* settle.pipe(Effect.andThen(TestClock.adjust('10 seconds')))
+      const { status, error } = yield* manager.snapshot
+      expect([status, logged.length]).toEqual(['error', 7])
+      expect(error).toBe(`Docs lost its connection. Try again. (Report ${logged.at(-1)?.annotations.reportId})`)
+    }).pipe(Effect.provide(layer))
+  })
 
   it.effect('a request past its deadline fails the command without restarting Codex', () =>
     Effect.gen(function* () {

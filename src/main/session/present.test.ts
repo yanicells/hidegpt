@@ -210,6 +210,15 @@ describe('presentError', () => {
       'Docs couldn’t finish. Try again.',
       'Docs couldn’t connect. Try again.',
     ])
+    // A lost connection says it is reconnecting only while it is; once the restarts run out, it says Docs stopped.
+    const exited = new ProcessExitedError({ provider: 'claude', code: 1, signal: null })
+    const broken = new ProviderDefectError({ provider: 'claude', reportId: '3f2a9c1e' })
+    expect([exited, broken].flatMap((error) => [presentError(error), presentError(error, 'connect')])).toEqual([
+      'Docs lost its connection and is reconnecting.',
+      'Docs lost its connection. Try again.',
+      'Something went wrong. Docs saved a report and is reconnecting.',
+      'Something went wrong. Docs saved a report.',
+    ])
     // STL-2's "Open elsewhere" row: Codex's writer conflict.
     expect(
       presentError(

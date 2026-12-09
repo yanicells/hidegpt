@@ -126,8 +126,13 @@ export const GENERIC_SENTENCE = 'Something went wrong. Try again.'
 const NOT_READY = 'Docs is still connecting. Try again in a moment.'
 /** Connecting failed, and the provider gave no reason Docs can word. */
 const CONNECT_FAILED = 'Docs couldn’t connect. Try again.'
+/** The connection ended and the restarts ran out, so nothing is reconnecting. */
+const CONNECTION_ENDED = 'Docs lost its connection. Try again.'
 
-/** What Docs was doing when it failed: running a command, or connecting the library. */
+/**
+ * What Docs was doing when it failed: running a command (or restarting a lost
+ * connection), or connecting the library and giving up, so nothing retries.
+ */
 export type During = 'request' | 'connect'
 
 /**
@@ -141,7 +146,7 @@ const ERRORS: {
   readonly [Tag in ExpectedError['_tag']]: (error: Extract<ExpectedError, { _tag: Tag }>, during: During) => string
 } = {
   ProviderTimeoutError: () => 'Docs is taking longer than usual. Try again, or choose Refresh.',
-  ProcessExitedError: () => FAILURES.transport_error,
+  ProcessExitedError: (_, during) => (during === 'connect' ? CONNECTION_ENDED : FAILURES.transport_error),
   BinaryMissingError: () => 'This account isn’t set up on this computer yet.',
   NotLoggedInError: () => FAILURES.auth,
   ProviderRequestError: (error, during) => {
@@ -151,7 +156,8 @@ const ERRORS: {
   },
   // The library's own banner sentence when it failed (`notReadyDetail`), so both banners read alike.
   ProviderNotReadyError: (error) => error.detail ?? NOT_READY,
-  ProviderDefectError: () => 'Something went wrong. Docs saved a report and is reconnecting.',
+  ProviderDefectError: (_, during) =>
+    during === 'connect' ? DEFECT_SENTENCE : 'Something went wrong. Docs saved a report and is reconnecting.',
   CommandRejectedError: (error) => REJECTIONS[error.reason],
 }
 
