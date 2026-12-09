@@ -222,6 +222,59 @@ describe('FindBar', () => {
     expect(screen.getByTestId('find-count')).toHaveTextContent('1 of 2')
   })
 
+  it('counts again when text is hidden or shown', async () => {
+    vi.useFakeTimers()
+    const { find } = mount('<p>alpha</p><p>alpha again</p>')
+    await find()
+    fireEvent.change(screen.getByTestId('find-input'), { target: { value: 'alpha' } })
+    expect(screen.getByTestId('find-count')).toHaveTextContent('1 of 2')
+    const settle = () =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(250)
+      })
+    const second = screen.getByTestId('flow').lastElementChild!
+
+    second.setAttribute('hidden', '')
+    await settle()
+    expect(screen.getByTestId('find-count')).toHaveTextContent('1 of 1')
+    second.removeAttribute('hidden')
+    await settle()
+    expect(screen.getByTestId('find-count')).toHaveTextContent('1 of 2')
+    second.setAttribute('aria-hidden', 'true')
+    await settle()
+    expect(screen.getByTestId('find-count')).toHaveTextContent('1 of 1')
+  })
+
+  it('updates the count of a huge stream mid-way but repaints only once it settles', async () => {
+    vi.useFakeTimers()
+    const { find, registry } = mount(`<p>${'xy '.repeat(10_001)}</p>`)
+    await find()
+    fireEvent.change(screen.getByTestId('find-input'), { target: { value: 'xy' } })
+    expect(screen.getByTestId('find-count')).toHaveTextContent('1 of 10001')
+    const painted = () => registry.get(MATCH_HIGHLIGHT)?.ranges.length
+    expect(painted()).toBe(10_001)
+
+    // A chunk every 100ms: the count is forced at 1s, without repainting 10k ranges.
+    const flow = screen.getByTestId('flow')
+    for (let tick = 0; tick < 11; tick++) {
+      const more = document.createElement('p')
+      more.textContent = 'xy'
+      flow.append(more)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100)
+      })
+    }
+    expect(screen.getByTestId('find-count').textContent).toMatch(/^1 of 100(0[2-9]|1[0-2])$/)
+    expect(painted()).toBe(10_001)
+
+    // Settled: the full count is painted.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250)
+    })
+    expect(screen.getByTestId('find-count')).toHaveTextContent('1 of 10012')
+    expect(painted()).toBe(10_012)
+  })
+
   it('walks the page again after it was closed, since nothing watched it meanwhile', async () => {
     const { find } = mount('<p>one cell</p>')
     await find()
