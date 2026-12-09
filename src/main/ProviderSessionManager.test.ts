@@ -16,7 +16,6 @@ import * as CodexAdapter from '../codex/CodexAdapter'
 import { agentItem, makeFakeCodex, rpcFailure, stubTurn, userItem, type FakeCodexOptions } from '../codex/FakeCodex'
 import { describeFailure } from '../provider/DefectReport'
 import { ProviderTimeoutError } from '../provider/errors'
-import { fromLegacy, type LegacyProviderAdapter } from '../provider/legacyEvents'
 import type { ProviderAdapter } from '../provider/ProviderAdapter'
 import type { Snapshot } from '../shared/model'
 import { layerAdapters, layerLoaders } from './ProviderRegistry'
@@ -28,7 +27,7 @@ import { presentReport } from './session/present'
  * peer: only the process boundary is fake, so these cover the same paths the
  * app runs (T3 Code's replay-fixture approach).
  */
-const setup = (options: FakeCodexOptions = {}, others: { claude?: LegacyProviderAdapter } = {}) =>
+const setup = (options: FakeCodexOptions = {}, others: { claude?: ProviderAdapter } = {}) =>
   Effect.gen(function* () {
     const peer = makeFakeCodex(options)
     const opened: string[] = []
@@ -39,7 +38,7 @@ const setup = (options: FakeCodexOptions = {}, others: { claude?: LegacyProvider
       Effect.provide(
         layerAdapters({
           codex: CodexAdapter.make(peer.connect),
-          ...(others.claude ? { claude: fromLegacy(others.claude) } : {}),
+          ...(others.claude ? { claude: others.claude } : {}),
         }),
       ),
     )
@@ -726,7 +725,7 @@ describe('ProviderSessionManager', () => {
               claude: () =>
                 claudeLoads++ === 0
                   ? Promise.reject(new Error('Cannot find module ./ClaudeAdapter'))
-                  : Promise.resolve(fromLegacy(ClaudeAdapter.make(() => Promise.resolve(makeFakeClaude().sdk)))),
+                  : Promise.resolve(ClaudeAdapter.make(() => Promise.resolve(makeFakeClaude().sdk))),
             }),
           ),
         )

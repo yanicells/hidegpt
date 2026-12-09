@@ -27,7 +27,7 @@ export const layer = layerLoaders({
           import('../claude/demo'),
         ])
         const demo = makeDemoClaude()
-        return fromLegacy(make(() => Promise.resolve(demo.sdk)))
+        return make(() => Promise.resolve(demo.sdk))
       }
     : notInThisBuild,
 })

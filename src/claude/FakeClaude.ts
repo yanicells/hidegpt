@@ -339,6 +339,10 @@ export function makeFakeClaude(options: FakeClaudeOptions = {}): FakeClaude {
         }
         return Promise.resolve(undefined)
       },
+      stopTask: (taskId: string) => {
+        fake.calls.push(`stopTask:${taskId}`)
+        return Promise.resolve()
+      },
       close: () => {
         fake.closed = true
         answering?.stop()

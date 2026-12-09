@@ -19,7 +19,7 @@ import type { ProviderAdapter, ProviderSession } from './ProviderAdapter'
 const ADAPTERS: ReadonlyArray<ProviderAdapter> = [
   CodexAdapter.make(makeFakeCodex().connect),
   fromLegacy(OpenCodeAdapter.make(makeFakeOpenCode().connect)),
-  fromLegacy(ClaudeAdapter.make(() => Promise.resolve(makeFakeClaude().sdk))),
+  ClaudeAdapter.make(() => Promise.resolve(makeFakeClaude().sdk)),
 ]
 
 /** The optional session methods each capability flag promises. `gitProjects` names no method. */

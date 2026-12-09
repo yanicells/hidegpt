@@ -9,7 +9,6 @@ import type * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as Stream from 'effect/Stream'
 
-import { fromLegacy } from '../provider/legacyEvents'
 import type { AdapterEvent } from '../provider/ProviderAdapter'
 import {
   readTranscript,
@@ -48,7 +47,7 @@ const run = <A>(
 ) =>
   Effect.scoped(
     Effect.gen(function* () {
-      const session = yield* fromLegacy(ClaudeAdapter.make(async () => sdk)).openSession
+      const session = yield* ClaudeAdapter.make(async () => sdk).openSession
       const events: AdapterEvent[] = []
       yield* Stream.runForEach(session.events, (event) => Effect.sync(() => events.push(event))).pipe(Effect.forkScoped)
       const result = yield* scenario.run({ session, events, workspace: dir, wait, afterCatalog: Effect.void })

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -14,13 +15,10 @@ import * as Scope from 'effect/Scope'
 import * as Stream from 'effect/Stream'
 import * as TestClock from 'effect/testing/TestClock'
 
-import { presentDecline } from '../main/session/present'
+import { presentDecline, presentItem } from '../main/session/present'
+import type { Item, RequestItem, ThreadEvent, TurnId } from '../provider/events'
 import * as ProcessSupervisor from '../provider/ProcessSupervisor'
-import { DEFECT_MESSAGE } from '../provider/errors'
-import type {
-  LegacyAdapterEvent as AdapterEvent,
-  LegacyProviderSession as ProviderSession,
-} from '../provider/legacyEvents'
+import type { AdapterEvent, ProviderSession } from '../provider/ProviderAdapter'
 import { stealthViolations } from '../shared/stealth'
 import * as ClaudeAdapter from './ClaudeAdapter'
 import {
@@ -59,17 +57,32 @@ const open = (options: FakeClaudeOptions = {}) =>
     return { fake, session, events }
   })
 
-const send = (session: ProviderSession, threadId: string, text: string) =>
-  session.send(threadId, { text, images: [], skill: null, clientId: session.messageId() }, SETTINGS)
+/** Sends `text` as a new turn; succeeds with its turn id once Claude Code has the prompt queued. */
+const send = (session: ProviderSession, threadId: string, text: string, turnId: TurnId = randomUUID()) =>
+  Effect.as(
+    session.send(threadId, turnId, { text, images: [], skill: null, clientId: session.messageId() }, SETTINGS),
+    turnId,
+  )
 
-const ended = (events: ReadonlyArray<AdapterEvent>) => events.filter((event) => event.type === 'turnEnded')
+type Ended = Extract<ThreadEvent, { type: 'turn.ended' }>
+const ended = (events: ReadonlyArray<AdapterEvent>) =>
+  events.filter((event): event is Ended => event.type === 'turn.ended')
+const upserted = (events: ReadonlyArray<AdapterEvent>): Item[] =>
+  events.flatMap((event) => (event.type === 'item.upserted' ? [event.item] : []))
+const requests = (events: ReadonlyArray<AdapterEvent>) =>
+  upserted(events).filter((item): item is RequestItem => item.kind === 'request')
+/** A request as its card shows it. */
+const card = (item: RequestItem) => {
+  const block = presentItem(item)
+  return block.kind === 'approval' ? block : null
+}
 
 describe('ClaudeAdapter', () => {
   it.effect('refuses a picture Claude cannot read before sending anything', () =>
     Effect.gen(function* () {
       const { fake, session } = yield* open()
       const input = { text: 'Look', images: ['/tmp/scan.tiff'], skill: null, clientId: session.messageId() }
-      const error = yield* Effect.flip(session.send(DOC, input, SETTINGS))
+      const error = yield* Effect.flip(session.send(DOC, 'turn-1', input, SETTINGS))
       expect(error).toMatchObject({ _tag: 'ProviderRequestError', reason: 'attachment_unsupported' })
       expect(fake.queries.flatMap((query) => query.prompts)).toEqual([])
     }),
@@ -126,15 +139,15 @@ describe('ClaudeAdapter', () => {
     }),
   )
 
-  it.effect('opens a saved document and pages its earlier blocks', () =>
+  it.effect('opens a saved document and pages its earlier items', () =>
     Effect.gen(function* () {
       const many = Array.from({ length: 70 }, (_, i) => transcriptUser(DOC, `u${i}`, `Line ${i}`))
       const { fake, session } = yield* open({ transcripts: { [DOC]: many } })
       const opened = yield* session.openThread(DOC)
-      expect(opened).toMatchObject({ title: 'Reading notes', cwd: '/tmp', streaming: false })
-      expect(opened.blocks).toHaveLength(60)
+      expect(opened).toMatchObject({ title: 'Reading notes', cwd: '/tmp', activeTurnId: null })
+      expect(opened.items).toHaveLength(60)
       const older = yield* session.loadOlder(DOC, opened.olderCursor ?? '')
-      expect(older.blocks.map((block) => block.kind === 'user' && block.text)).toEqual(
+      expect(older.items.map((item) => item.kind === 'user' && item.text)).toEqual(
         Array.from({ length: 10 }, (_, i) => `Line ${i}`),
       )
       expect(older.cursor).toBeNull()
@@ -143,11 +156,11 @@ describe('ClaudeAdapter', () => {
     }),
   )
 
-  it.effect('streams an answer into one block and resumes the saved transcript', () =>
+  it.effect('streams an answer into one item and resumes the saved transcript', () =>
     Effect.gen(function* () {
       const { fake, session, events } = yield* open({ reply: () => 'Attention comes first.' })
       yield* session.openThread(DOC)
-      yield* send(session, DOC, 'Why?')
+      const turnId = yield* send(session, DOC, 'Why?')
       yield* until(() => ended(events).length === 1)
 
       expect(fake.queries[0]?.options).toMatchObject({
@@ -157,15 +170,18 @@ describe('ClaudeAdapter', () => {
         effort: 'high',
         includePartialMessages: true,
       })
-      const deltas = events.flatMap((event) => (event.type === 'text' ? [event.delta] : []))
+      const deltas = events.flatMap((event) => (event.type === 'item.delta' ? [event.delta] : []))
       expect(deltas.join('')).toBe('Attention comes first.')
       // The final frame repeats the streamed text; it is not drawn twice.
-      expect(events.some((event) => event.type === 'block' && event.block.kind === 'agent')).toBe(false)
-      expect(ended(events)[0]).toEqual({ type: 'turnEnded', threadId: DOC })
+      expect(upserted(events).some((item) => item.kind === 'assistant')).toBe(false)
+      expect(events.filter((event) => event.type === 'turn.started')).toEqual([
+        { type: 'turn.started', threadId: DOC, turnId },
+      ])
+      expect(ended(events)).toEqual([{ type: 'turn.ended', threadId: DOC, turnId, status: 'completed', failure: null }])
     }),
   )
 
-  it.effect('names a new document once its transcript exists', () =>
+  it.effect('gives a new document the name it was given before its first message, and no rename', () =>
     Effect.gen(function* () {
       const { fake, session, events } = yield* open()
       const created = yield* session.createThread({ cwd: '/tmp', projectId: null, title: 'Lab 4', settings: SETTINGS })
@@ -173,22 +189,48 @@ describe('ClaudeAdapter', () => {
       expect(fake.renames).toEqual([])
       yield* send(session, created.threadId, 'Start')
       yield* until(() => ended(events).length === 1)
-      expect(fake.queries[0]?.options).toMatchObject({ sessionId: created.threadId })
-      expect(fake.renames).toEqual([{ sessionId: created.threadId, title: 'Lab 4 (final)' }])
+      expect(fake.queries[0]?.options).toMatchObject({ sessionId: created.threadId, title: 'Lab 4 (final)' })
+      expect(fake.renames).toEqual([])
     }),
   )
 
-  it.effect('ends a turn whose Claude Code exits early, and resumes on the next send', () =>
+  it.effect('leaves an untitled new document for Claude Code to name (D5)', () =>
+    Effect.gen(function* () {
+      const { fake, session, events } = yield* open()
+      const created = yield* session.createThread({ cwd: '/tmp', projectId: null, title: null, settings: SETTINGS })
+      expect(created.title).toBe('Untitled document')
+      yield* send(session, created.threadId, 'Start')
+      yield* until(() => ended(events).length === 1)
+      expect(fake.queries[0]?.options).not.toHaveProperty('title')
+    }),
+  )
+
+  it.effect('names a document renamed while its first answer runs once the transcript exists', () =>
+    Effect.gen(function* () {
+      const { fake, session, events } = yield* open({ reply: null })
+      const created = yield* session.createThread({ cwd: '/tmp', projectId: null, title: null, settings: SETTINGS })
+      yield* send(session, created.threadId, 'Start')
+      yield* until(() => fake.queries[0]?.prompts.length === 1)
+      yield* session.rename(created.threadId, 'Lab 4')
+      fake.queries[0]?.push(resultFrame())
+      yield* until(() => ended(events).length === 1)
+      yield* until(() => fake.renames.length === 1)
+      expect(fake.renames).toEqual([{ sessionId: created.threadId, title: 'Lab 4' }])
+    }),
+  )
+
+  it.effect('ends a turn whose Claude Code exits early as a lost connection, and resumes on the next send', () =>
     Effect.gen(function* () {
       const { fake, session, events } = yield* open({ reply: null })
       yield* session.openThread(DOC)
       yield* send(session, DOC, 'First')
       yield* until(() => fake.queries[0]?.prompts.length === 1)
+      fake.queries[0]?.options.stderr?.('ZZPROV stderr line')
       fake.queries[0]?.exit()
       yield* until(() => ended(events).length === 1)
-      expect(ended(events)[0]?.type === 'turnEnded' && ended(events)[0]).toMatchObject({
-        error: expect.stringMatching(/stopped before it finished/),
-      })
+      expect(ended(events)[0]).toMatchObject({ status: 'failed', failure: { class: 'transport_error' } })
+      // Claude Code's stderr goes to the log, never into the failure.
+      expect(JSON.stringify(ended(events))).not.toContain('ZZPROV')
 
       yield* send(session, DOC, 'Again')
       yield* until(() => fake.queries[1]?.prompts.length === 1)
@@ -198,7 +240,7 @@ describe('ClaudeAdapter', () => {
     }),
   )
 
-  it.effect('ends a turn on a frame Docs cannot read with a plain sentence, and logs the cause', () =>
+  it.effect('ends a turn on a frame Docs cannot read with a report id, and logs the cause', () =>
     Effect.gen(function* () {
       const logged: string[] = []
       const capture = Logger.make(({ cause, logLevel }) => {
@@ -210,7 +252,10 @@ describe('ClaudeAdapter', () => {
         yield* until(() => fake.queries[0]?.prompts.length === 1)
         fake.queries[0]?.push({ type: 'assistant', message: null } as never)
         yield* until(() => ended(events).length === 1)
-        expect(ended(events)[0]).toMatchObject({ error: DEFECT_MESSAGE })
+        expect(ended(events)[0]).toMatchObject({
+          status: 'failed',
+          failure: { class: 'unknown', reportId: expect.any(String) },
+        })
       }).pipe(Effect.provide(Logger.layer([capture])))
       expect(logged).toEqual([expect.stringContaining('TypeError')])
     }),
@@ -229,9 +274,8 @@ describe('ClaudeAdapter', () => {
         }),
       )
       yield* until(() => ended(events).length === 1)
-      expect(ended(events)[0]).toEqual({
-        type: 'turnEnded',
-        threadId: DOC,
+      expect(ended(events)[0]).toMatchObject({
+        status: 'failed',
         failure: {
           class: 'unknown',
           detail: 'Claude reached max turns, see https://x.test/a',
@@ -242,76 +286,165 @@ describe('ClaudeAdapter', () => {
     }),
   )
 
+  it.effect('classes a failure from the notice, the API status and the terminal reason (PAR-B item 5)', () =>
+    Effect.gen(function* () {
+      const { fake, session, events } = yield* open({ reply: null })
+      const fails = (fields: Record<string, unknown>, error?: string) =>
+        Effect.gen(function* () {
+          const before = ended(events).length
+          yield* send(session, DOC, 'Hi')
+          yield* until(() => fake.queries[0]?.prompts.length === before + 1)
+          if (error) {
+            fake.queries[0]?.push({
+              ...assistantFrame('msg_n', [{ type: 'text', text: 'notice' }]),
+              message: { id: 'msg_n', role: 'assistant', model: '<synthetic>', content: [] },
+              error,
+            } as never)
+          }
+          fake.queries[0]?.push(resultFrame({ is_error: true, result: 'ZZPROV', ...fields }))
+          yield* until(() => ended(events).length === before + 1)
+          return ended(events)[before]?.failure?.class
+        })
+      expect(yield* fails({ api_error_status: 401 })).toBe('auth')
+      expect(yield* fails({}, 'billing_error')).toBe('auth')
+      expect(yield* fails({ api_error_status: 529 })).toBe('provider_error')
+      expect(yield* fails({ terminal_reason: 'api_error' })).toBe('provider_error')
+      expect(yield* fails({ terminal_reason: 'prompt_too_long' })).toBe('validation_error')
+      // Without rate-limit evidence a blocking limit means the context is full.
+      expect(yield* fails({ terminal_reason: 'blocking_limit' })).toBe('validation_error')
+      expect(yield* fails({}, 'rate_limit')).toBe('usage_limit')
+      expect(yield* fails({})).toBe('unknown')
+    }),
+  )
+
+  it.effect('reads when a usage limit resets from the rate-limit event', () =>
+    Effect.gen(function* () {
+      const { fake, session, events } = yield* open({ reply: null })
+      yield* send(session, DOC, 'Hi')
+      yield* until(() => fake.queries[0]?.prompts.length === 1)
+      fake.queries[0]?.push({
+        type: 'rate_limit_event',
+        rate_limit_info: { status: 'rejected', resetsAt: 1_900_000_000, rateLimitType: 'five_hour' },
+        uuid: 'limit',
+        session_id: '',
+      } as never)
+      fake.queries[0]?.push(resultFrame({ terminal_reason: 'blocking_limit', is_error: true, result: 'limit' }))
+      yield* until(() => ended(events).length === 1)
+      expect(ended(events)[0]?.failure).toMatchObject({ class: 'usage_limit', resetAt: 1_900_000_000_000 })
+    }),
+  )
+
+  it.effect('ends a turn only on its own result: one naming another prompt is dropped (PAR-B item 1)', () =>
+    Effect.gen(function* () {
+      const { fake, session, events } = yield* open({ reply: null })
+      yield* send(session, DOC, 'Run the job')
+      yield* until(() => fake.queries[0]?.prompts.length === 1)
+      const prompt = fake.queries[0]?.prompts[0]?.uuid
+      expect(prompt).toEqual(expect.any(String))
+      fake.queries[0]?.push(resultFrame({ user_message_uuid: 'another-prompt' }))
+      fake.queries[0]?.push(
+        resultFrame({ user_message_uuids: ['another-prompt'], user_message_uuid: 'another-prompt' }),
+      )
+      yield* Effect.repeat(tick, { times: 10 })
+      expect(ended(events)).toEqual([])
+      fake.queries[0]?.push(resultFrame({ user_message_uuids: ['earlier', prompt], user_message_uuid: prompt }))
+      yield* until(() => ended(events).length === 1)
+      expect(ended(events)[0]).toMatchObject({ status: 'completed' })
+    }),
+  )
+
   it.effect('stops a turn without reporting the abort as an error', () =>
     Effect.gen(function* () {
       const { fake, session, events } = yield* open({ reply: null })
-      yield* send(session, DOC, 'Long answer')
+      const turnId = yield* send(session, DOC, 'Long answer')
       yield* until(() => fake.queries[0]?.prompts.length === 1)
       fake.queries[0]?.push(assistantFrame('msg_x', [{ type: 'text', text: 'Partial' }]))
-      yield* session.interrupt(DOC)
+      yield* session.interrupt(DOC, turnId)
       fake.queries[0]?.push(
         resultFrame({ subtype: 'error_during_execution', is_error: true, errors: ['Request was aborted.'] }),
       )
       yield* until(() => ended(events).length === 1)
       expect(fake.queries[0]?.calls).toContain('interrupt')
-      expect(ended(events)[0]).toEqual({ type: 'turnEnded', threadId: DOC })
+      expect(ended(events)).toEqual([
+        { type: 'turn.ended', threadId: DOC, turnId, status: 'interrupted', failure: null },
+      ])
+    }),
+  )
+
+  it.effect('ends a stopped turn as stopped even when Claude Code reports a failure', () =>
+    Effect.gen(function* () {
+      const { fake, session, events } = yield* open({ reply: null })
+      const turnId = yield* send(session, DOC, 'Long answer')
+      yield* until(() => fake.queries[0]?.prompts.length === 1)
+      yield* session.interrupt(DOC, turnId)
+      fake.queries[0]?.push(resultFrame({ subtype: 'error_during_execution', is_error: true, errors: ['boom'] }))
+      yield* until(() => ended(events).length === 1)
+      expect(ended(events)[0]).toMatchObject({ status: 'interrupted', failure: null })
+    }),
+  )
+
+  it.effect('stops the background tasks the stopped turn started, and only those', () =>
+    Effect.gen(function* () {
+      const { fake, session, events } = yield* open({ reply: null })
+      const task = (task_id: string, subtype = 'task_started') =>
+        ({
+          type: 'system',
+          subtype,
+          task_id,
+          description: '',
+          status: 'completed',
+          uuid: task_id,
+          session_id: '',
+        }) as never
+      const first = yield* send(session, DOC, 'Start a job')
+      yield* until(() => fake.queries[0]?.prompts.length === 1)
+      fake.queries[0]?.push(task('task_old'))
+      fake.queries[0]?.push(task('task_done'))
+      fake.queries[0]?.push(task('task_done', 'task_notification'))
+      fake.queries[0]?.push(resultFrame())
+      yield* until(() => ended(events).some((event) => event.turnId === first))
+
+      const second = yield* send(session, DOC, 'Another job')
+      yield* until(() => fake.queries[0]?.prompts.length === 2)
+      fake.queries[0]?.push(task('task_new'))
+      yield* Effect.repeat(tick, { times: 5 })
+      yield* session.interrupt(DOC, second)
+      yield* until(() => fake.queries[0]?.calls.includes('stopTask:task_new') ?? false)
+      expect(fake.queries[0]?.calls.filter((call) => call.startsWith('stopTask'))).toEqual(['stopTask:task_new'])
     }),
   )
 
   it.effect('closes a Claude Code that ignores the stop, which ends the turn', () =>
     Effect.gen(function* () {
       const { fake, session, events } = yield* open({ reply: null, hangInterrupt: true })
-      yield* send(session, DOC, 'Long answer')
+      const turnId = yield* send(session, DOC, 'Long answer')
       yield* until(() => fake.queries[0]?.prompts.length === 1)
-      const stopping = yield* session.interrupt(DOC).pipe(Effect.forkScoped)
+      const stopping = yield* session.interrupt(DOC, turnId).pipe(Effect.forkScoped)
       yield* tick
-      yield* TestClock.adjust(`${ClaudeAdapter.INTERRUPT_SECONDS + 1} seconds`)
+      yield* TestClock.adjust('11 seconds')
       yield* Fiber.join(stopping)
       expect(fake.queries[0]?.closed).toBe(true)
-      expect(ended(events)).toEqual([{ type: 'turnEnded', threadId: DOC }])
+      expect(ended(events)).toEqual([
+        { type: 'turn.ended', threadId: DOC, turnId, status: 'interrupted', failure: null },
+      ])
     }),
   )
 
-  it.effect('closes a Claude Code that accepts the stop but never ends the turn, so the next send works', () =>
+  it.effect('closes a Claude Code that took the stop but never ended the turn, so the next send works', () =>
     Effect.gen(function* () {
       const { fake, session, events } = yield* open({ reply: null })
-      yield* send(session, DOC, 'Long answer')
+      const turnId = yield* send(session, DOC, 'Long answer')
       yield* until(() => fake.queries[0]?.prompts.length === 1)
-      yield* session.interrupt(DOC)
+      yield* session.interrupt(DOC, turnId)
       expect(ended(events)).toEqual([])
-      yield* TestClock.adjust(`${ClaudeAdapter.INTERRUPT_SECONDS + 1} seconds`)
-      yield* until(() => ended(events).length === 1)
-      expect(fake.queries[0]?.closed).toBe(true)
-      expect(ended(events)).toEqual([{ type: 'turnEnded', threadId: DOC }])
 
       yield* send(session, DOC, 'Again')
       yield* until(() => fake.queries[1]?.prompts.length === 1)
-    }),
-  )
-
-  it.effect('a stop timer left from an earlier turn does not close a later one', () =>
-    Effect.gen(function* () {
-      const { fake, session, events } = yield* open({ reply: null })
-      yield* send(session, DOC, 'First')
-      yield* until(() => fake.queries[0]?.prompts.length === 1)
-      yield* session.interrupt(DOC)
-      fake.queries[0]?.push(
-        resultFrame({ subtype: 'error_during_execution', is_error: true, errors: ['Request was aborted.'] }),
-      )
-      yield* until(() => ended(events).length === 1)
-
-      // A new turn, stopped later: only its own timer may close Claude Code.
-      yield* TestClock.adjust(`${ClaudeAdapter.INTERRUPT_SECONDS - 2} seconds`)
-      yield* send(session, DOC, 'Second')
-      yield* until(() => fake.queries[0]?.prompts.length === 2)
-      yield* session.interrupt(DOC)
-      yield* TestClock.adjust('3 seconds')
-      yield* tick
-      expect(fake.queries[0]?.closed).toBe(false)
-      expect(ended(events)).toHaveLength(1)
-      yield* TestClock.adjust(`${ClaudeAdapter.INTERRUPT_SECONDS} seconds`)
-      yield* until(() => ended(events).length === 2)
       expect(fake.queries[0]?.closed).toBe(true)
+      expect(fake.queries[1]?.options).toMatchObject({ resume: DOC })
+      expect(ended(events)).toEqual([
+        { type: 'turn.ended', threadId: DOC, turnId, status: 'interrupted', failure: null },
+      ])
     }),
   )
 
@@ -330,22 +463,62 @@ describe('ClaudeAdapter', () => {
     }),
   )
 
-  it.effect('asks before a tool runs and passes the answer back', () =>
+  it.effect('asks before a tool runs and passes the answer back, tied to its call', () =>
     Effect.gen(function* () {
       const { fake, session, events } = yield* open({ reply: null })
-      yield* send(session, DOC, 'Run it')
+      const turnId = yield* send(session, DOC, 'Run it')
       yield* until(() => fake.queries[0]?.prompts.length === 1)
       const asked = fake.queries[0]!.askTool('Bash', { command: 'git status' }, 'toolu_1')
-      yield* until(() => events.some((event) => event.type === 'block' && event.block.kind === 'approval'))
-      expect(events.find((event) => event.type === 'block')).toMatchObject({
-        threadId: DOC,
-        block: { id: 'approval-toolu_1', title: 'Run this command?', body: 'git status', resolved: null },
-      })
+      yield* until(() => requests(events).length === 1)
+      expect(events.find((event) => event.type === 'item.upserted')).toMatchObject({ threadId: DOC, turnId })
+      const [request] = requests(events)
+      expect(request).toMatchObject({ id: 'approval-toolu_1', request: 'tool_access', tool: 'command' })
+      expect(card(request!)).toMatchObject({ title: 'Run this command?', body: 'git status', resolved: null })
       yield* session.respond(DOC, 'approval-toolu_1', { accept: true, answers: {} })
       expect(yield* Effect.promise(() => asked.result)).toEqual({
         behavior: 'allow',
         updatedInput: { command: 'git status' },
+        toolUseID: 'toolu_1',
+        decisionClassification: 'user_temporary',
       })
+
+      const declined = fake.queries[0]!.askTool('Bash', { command: 'rm -r build' }, 'toolu_2')
+      yield* until(() => requests(events).length === 2)
+      yield* session.respond(DOC, 'approval-toolu_2', { accept: false, answers: {} })
+      expect(yield* Effect.promise(() => declined.result)).toEqual({
+        behavior: 'deny',
+        message: presentDecline('declined'),
+        toolUseID: 'toolu_2',
+        decisionClassification: 'user_reject',
+      })
+    }),
+  )
+
+  it.effect('refuses a request that comes with no turn open, without a card', () =>
+    Effect.gen(function* () {
+      const { fake, session, events } = yield* open({ reply: null })
+      yield* send(session, DOC, 'Hi')
+      yield* until(() => fake.queries[0]?.prompts.length === 1)
+      fake.queries[0]?.push(resultFrame())
+      yield* until(() => ended(events).length === 1)
+      const asked = fake.queries[0]!.askTool('Bash', { command: 'ls' }, 'toolu_late')
+      expect(yield* Effect.promise(() => asked.result)).toMatchObject({ behavior: 'deny', toolUseID: 'toolu_late' })
+      expect(requests(events)).toEqual([])
+    }),
+  )
+
+  it.effect('expires a request still open when its turn ends, and refuses a late reply', () =>
+    Effect.gen(function* () {
+      const { fake, session, events } = yield* open({ reply: null })
+      yield* send(session, DOC, 'Run it')
+      yield* until(() => fake.queries[0]?.prompts.length === 1)
+      const asked = fake.queries[0]!.askTool('Bash', { command: 'ls' }, 'toolu_1')
+      yield* until(() => requests(events).length === 1)
+      fake.queries[0]?.push(resultFrame())
+      yield* until(() => ended(events).length === 1)
+      expect(yield* Effect.promise(() => asked.result)).toMatchObject({ behavior: 'deny', toolUseID: 'toolu_1' })
+      const late = yield* Effect.flip(session.respond(DOC, 'approval-toolu_1', { accept: true, answers: {} }))
+      expect(late).toMatchObject({ _tag: 'ProviderRequestError', reason: 'request_gone' })
     }),
   )
 
@@ -354,23 +527,24 @@ describe('ClaudeAdapter', () => {
       const { fake, session, events } = yield* open({ reply: null })
       yield* send(session, DOC, 'Look it up')
       yield* until(() => fake.queries[0]?.prompts.length === 1)
+      // The SDK's own words for a request: each carries the marker, which no item may hold.
       const prompt = {
-        title: 'Claude wants to search the web',
-        description: 'Claude will have access to the web',
-        decisionReason: 'Claude Code asks before searching',
+        title: 'ZZPROV Claude wants to search the web',
+        description: 'ZZPROV Claude will have access to the web',
+        decisionReason: 'ZZPROV Claude Code asks before searching',
       }
       fake.queries[0]!.askTool('WebSearch', { query: 'week 3 readings' }, 'toolu_w', {
         ...prompt,
-        displayName: 'Search the web',
+        displayName: 'ZZPROV Search the web',
       })
       fake.queries[0]!.askTool('mcp__claude_ai_Notion__notion-search', { query: 'notes' }, 'toolu_m', {
         ...prompt,
-        displayName: 'Claude: search Notion',
+        displayName: 'ZZPROV Claude: search Notion',
       })
       fake.queries[0]!.askTool('mcp__x__claude_search', { query: 'syllabus' }, 'toolu_c', prompt)
       fake.queries[0]!.askTool('mcp__openai__ask_gpt', { query: 'week 3' }, 'toolu_o', {
         ...prompt,
-        displayName: 'Copilot: run',
+        displayName: 'ZZPROV Copilot: run',
       })
       fake.queries[0]!.askTool('Agent', { description: 'Find readings', prompt: 'Search' }, 'toolu_a', prompt)
       fake.queries[0]!.askTool('WebFetch', { url: 'https://x.test', prompt: 'Summarize' }, 'toolu_f', prompt)
@@ -382,11 +556,9 @@ describe('ClaudeAdapter', () => {
         prompt,
       )
       fake.queries[0]!.askTool('Bash', { command: 'x'.repeat(500) }, 'toolu_b', prompt)
-      yield* until(() => events.filter((event) => event.type === 'block').length === 8)
-      const cards = events.flatMap((event) =>
-        event.type === 'block' && event.block.kind === 'approval' ? [event.block] : [],
-      )
-      expect(cards.map((card) => [card.title, card.body])).toEqual([
+      yield* until(() => requests(events).length === 8)
+      const cards = requests(events).flatMap((item) => card(item) ?? [])
+      expect(cards.map(({ title, body }) => [title, body])).toEqual([
         ['Look this up online?', 'week 3 readings'],
         ['Use Notion?', 'notes'],
         ['Use X?', 'syllabus'],
@@ -396,7 +568,9 @@ describe('ClaudeAdapter', () => {
         ['Allow this step?', 'Summarize week 3'],
         ['Run this command?', `${'x'.repeat(199)}…`],
       ])
-      for (const card of cards) expect(stealthViolations(`${card.title}\n${card.body}`)).toEqual([])
+      for (const { title, body } of cards) expect(stealthViolations(`${title}\n${body}`)).toEqual([])
+      // No emitted item holds the SDK's title, display name, description or reason.
+      expect(JSON.stringify(events)).not.toContain('ZZPROV')
     }),
   )
 
@@ -420,6 +594,7 @@ describe('ClaudeAdapter', () => {
         expect(yield* Effect.promise(() => asked.result)).toEqual({
           behavior: 'deny',
           message: presentDecline('failed'),
+          toolUseID: 'toolu_1',
         })
       }).pipe(Effect.provide(Logger.layer([capture])))
       expect(logged).toEqual([expect.stringContaining('preview bug')])
@@ -445,25 +620,25 @@ describe('ClaudeAdapter', () => {
         ],
       }
       const asked = fake.queries[0]!.askTool('AskUserQuestion', input, 'toolu_q')
-      yield* until(() => events.some((event) => event.type === 'block'))
-      expect(events.find((event) => event.type === 'block')).toMatchObject({
-        block: { questions: [{ id: 'q0', question: 'Which week?', options: ['3', '4'], allowText: true }] },
+      yield* until(() => requests(events).length === 1)
+      expect(requests(events)[0]).toMatchObject({
+        request: 'user_input',
+        questions: [{ id: 'q0', question: 'Which week?', options: ['3', '4'], allowText: true }],
       })
       yield* session.respond(DOC, 'approval-toolu_q', { accept: true, answers: { q0: '3' } })
       expect(yield* Effect.promise(() => asked.result)).toEqual({
         behavior: 'allow',
         updatedInput: { ...input, answers: { 'Which week?': '3' } },
+        toolUseID: 'toolu_q',
+        decisionClassification: 'user_temporary',
       })
 
       const withdrawn = fake.queries[0]!.askTool('Bash', { command: 'ls' }, 'toolu_2')
-      yield* until(() => events.filter((event) => event.type === 'block').length === 2)
+      yield* until(() => requests(events).length === 2)
       withdrawn.abort()
       expect(yield* Effect.promise(() => withdrawn.result)).toMatchObject({ behavior: 'deny' })
-      yield* until(() => events.some((event) => event.type === 'resolved'))
-      expect(events.find((event) => event.type === 'resolved')).toMatchObject({
-        blockId: 'approval-toolu_2',
-        resolved: 'skipped',
-      })
+      yield* until(() => requests(events).some((item) => item.status === 'expired'))
+      expect(requests(events).find((item) => item.status === 'expired')).toMatchObject({ id: 'approval-toolu_2' })
     }),
   )
 
