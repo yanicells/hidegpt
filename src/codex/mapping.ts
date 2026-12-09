@@ -96,6 +96,15 @@ const choiceLabel = (label: string | null | undefined, value: string, index: num
   docsSafe(label) ?? docsSafe(value) ?? optionLabel(index)
 
 /**
+ * Codex refuses a thread another process is writing (the CLI, or a second window): an
+ * invalid-request error saying so. Adapted from T3 Code's `isCodexActiveWriterError`
+ * (apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts) at commit 5c6f2f12.
+ * Copyright (c) 2026 T3 Tools Inc. MIT License; see THIRD_PARTY_NOTICES.md.
+ */
+export const isWriterConflict = (code: number, message: string): boolean =>
+  code === -32600 && message.includes('already has an active writer')
+
+/**
  * The banner sentence for a request Codex refused. Its own words stay in the log: a document
  * another writer holds says where it is open, a refusal of a class says that class's
  * sentence, and anything else Docs' plain one.

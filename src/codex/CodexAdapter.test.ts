@@ -9,7 +9,7 @@ import * as Random from 'effect/Random'
 import * as Stream from 'effect/Stream'
 import * as TestClock from 'effect/testing/TestClock'
 
-import { HIDDEN_REPLY, presentFailure, presentItem } from '../main/session/present'
+import { HIDDEN_REPLY, presentError, presentFailure, presentItem } from '../main/session/present'
 import { BinaryMissingError } from '../provider/errors'
 import type { Item } from '../provider/events'
 import type { ProcessSupervisor, SpawnOptions } from '../provider/ProcessSupervisor'
@@ -387,12 +387,13 @@ describe('CodexAdapter', () => {
     Effect.gen(function* () {
       const { session } = yield* open({
         handlers: {
-          'thread/resume': () => Effect.fail(rpcFailure('thread-store conflict: thr_1 already has an active writer')),
+          'thread/resume': () =>
+            Effect.fail(rpcFailure('thread-store conflict: thr_1 already has an active writer', -32600)),
         },
       })
       const error = yield* Effect.flip(session.openThread('thr_1'))
-      expect(error._tag).toBe('ProviderRequestError')
-      expect(error.message).toBe('This document is open in another window. Close it there, then open it here.')
+      expect(error).toMatchObject({ _tag: 'ProviderRequestError', reason: 'open_elsewhere' })
+      expect(presentError(error)).toBe('This document is open in another window. Close it there, then open it here.')
     }),
   )
 

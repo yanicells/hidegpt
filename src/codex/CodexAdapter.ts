@@ -48,6 +48,7 @@ import {
   type ApprovalSpec,
   codexFailure,
   formatCodexError,
+  isWriterConflict,
   isHiddenReply,
   itemsFromTurns,
   itemToItem,
@@ -150,7 +151,14 @@ const refused = (operation: string, detail: string) =>
   new ProviderRequestError({ provider: 'codex', operation, detail })
 
 function requestError(method: string, error: CodexError.CodexAppServerError): ProviderError {
-  if (error._tag === 'CodexAppServerRequestError') return refused(method, formatCodexError(error.message))
+  if (error._tag === 'CodexAppServerRequestError') {
+    return new ProviderRequestError({
+      provider: 'codex',
+      operation: method,
+      detail: formatCodexError(error.message),
+      ...(isWriterConflict(error.code, error.errorMessage) ? { reason: 'open_elsewhere' as const } : {}),
+    })
+  }
   if (error._tag === 'CodexAppServerProtocolParseError') return refused(method, presentRefusal('failed'))
   return exitError(error)
 }

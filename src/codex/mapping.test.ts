@@ -10,6 +10,7 @@ import {
   elicitationFields,
   elicitationResponse,
   formatCodexError,
+  isWriterConflict,
   itemToItem,
   retryProgress,
   toDoc,
@@ -412,5 +413,13 @@ describe('itemToItem', () => {
     } as unknown as Parameters<typeof itemToItem>[0])
     expect(dynamic).toMatchObject({ tool: 'other', subject: null })
     expect(JSON.stringify(shown(dynamic))).not.toMatch(/gpt|codex/i)
+  })
+})
+
+describe('isWriterConflict', () => {
+  it('matches only Codex’s invalid-request error for a thread another process is writing', () => {
+    expect(isWriterConflict(-32600, 'thread-store conflict: thr_1 already has an active writer')).toBe(true)
+    expect(isWriterConflict(-32000, 'thread-store conflict: thr_1 already has an active writer')).toBe(false)
+    expect(isWriterConflict(-32600, 'the inactive writer was released')).toBe(false)
   })
 })

@@ -17,14 +17,21 @@ afterEach(() => {
 const snap = (error: string | null): Snapshot => ({ ...emptySnapshot('/tmp', 'codex'), status: 'ready', error })
 
 describe('Banners', () => {
-  it('shows the failure’s sentence, and its report id only behind Details', async () => {
+  it('shows the failure’s sentence, and its report id only behind Details, which toggles and keeps focus', async () => {
     const user = userEvent.setup()
     render(<Banners snap={snap('This account isn’t set up on this computer yet. (Report 3f2a9c1e)')} />)
     expect(screen.getByTestId('error-banner')).toHaveTextContent(/^This account isn’t set up on this computer yet\.$/)
     expect(screen.queryByText(/3f2a9c1e/)).toBeNull()
-    await user.click(screen.getByTestId('error-details'))
+    const details = screen.getByRole('button', { name: 'Details' })
+    expect(details).toHaveAttribute('aria-expanded', 'false')
+    await user.click(details)
     expect(screen.getByTestId('error-report')).toHaveTextContent('Report 3f2a9c1e')
-    expect(screen.queryByTestId('error-details')).toBeNull()
+    expect(details).toHaveAttribute('aria-expanded', 'true')
+    expect(details).toHaveAttribute('aria-controls', screen.getByTestId('error-report').id)
+    expect(details).toHaveFocus()
+    await user.click(details)
+    expect(screen.queryByTestId('error-report')).toBeNull()
+    expect(details).toHaveAttribute('aria-expanded', 'false')
   })
 
   it('has no Details for a failure with no report (a request that could not happen)', () => {
@@ -33,10 +40,10 @@ describe('Banners', () => {
     expect(screen.queryByTestId('error-details')).toBeNull()
   })
 
-  it('shows a library error and the command that hit it as one snackbar, and dismisses both', async () => {
+  it('shows a library error and the command that hit it as one snackbar with the newest id, and dismisses both', async () => {
     const user = userEvent.setup()
-    render(<Banners snap={snap('Docs couldn’t open this library.')} />)
-    act(() => showRequestError('Docs couldn’t open this library. (Report 0badf00d)'))
+    render(<Banners snap={snap('Docs couldn’t connect. Try again. (Report 3f2a9c1e)')} />)
+    act(() => showRequestError('Docs couldn’t connect. Try again. (Report 0badf00d)'))
     expect(screen.getAllByRole('alert')).toHaveLength(1)
     await user.click(screen.getByTestId('error-details'))
     expect(screen.getByTestId('error-report')).toHaveTextContent('Report 0badf00d')

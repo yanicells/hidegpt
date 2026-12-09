@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
 
 import type { Snapshot } from '../../../../shared/model'
 import { splitReport } from '../../../../shared/report'
@@ -19,9 +19,10 @@ const FALLBACK = 'Something went wrong. Try again.'
 type ErrorBanner = { readonly sentence: string; readonly reportId: string | null; readonly messages: string[] }
 
 /**
- * The errors to show, one per sentence. Main words every error (`present.ts`)
- * and ends a logged one with its report id; a library error and the command
- * that hit it say the same sentence, so they share a snackbar and its id.
+ * The errors to show, one per sentence, from oldest to newest. Main words every
+ * error (`present.ts`) and ends a logged one with its report id. A library
+ * error and the command that hit it say the same sentence, so they share a
+ * snackbar; its id is the newest one given, the failure the person just saw.
  */
 function errorBanners(messages: ReadonlyArray<string>): ErrorBanner[] {
   const bySentence = new Map<string, ErrorBanner>()
@@ -30,7 +31,7 @@ function errorBanners(messages: ReadonlyArray<string>): ErrorBanner[] {
     const sentence = isStealthy(said) ? said : FALLBACK
     const seen = bySentence.get(sentence)
     if (seen)
-      bySentence.set(sentence, { ...seen, reportId: seen.reportId ?? reportId, messages: [...seen.messages, message] })
+      bySentence.set(sentence, { ...seen, reportId: reportId ?? seen.reportId, messages: [...seen.messages, message] })
     else bySentence.set(sentence, { sentence, reportId, messages: [message] })
   }
   return [...bySentence.values()]
@@ -88,7 +89,7 @@ export function Banners({ snap }: { snap: Snapshot }) {
               void dispatch({ op: 'refresh' })
             }}
           >
-            Reload
+            Refresh
           </button>
           <button
             type="button"
@@ -112,14 +113,27 @@ export function Banners({ snap }: { snap: Snapshot }) {
  */
 function ErrorText({ banner }: { banner: ErrorBanner }) {
   const [open, setOpen] = useState(false)
+  const reportElement = useId()
   return (
     <>
       <span className="snackbar-text" data-testid="error-banner">
         {banner.sentence}
-        {open && banner.reportId ? <span data-testid="error-report"> Report {banner.reportId}</span> : null}
+        {open && banner.reportId ? (
+          <span id={reportElement} data-testid="error-report">
+            {' '}
+            Report {banner.reportId}
+          </span>
+        ) : null}
       </span>
-      {banner.reportId && !open ? (
-        <button type="button" className="snackbar-action" data-testid="error-details" onClick={() => setOpen(true)}>
+      {banner.reportId ? (
+        <button
+          type="button"
+          className="snackbar-action"
+          data-testid="error-details"
+          aria-expanded={open}
+          aria-controls={open ? reportElement : undefined}
+          onClick={() => setOpen((shown) => !shown)}
+        >
           Details
         </button>
       ) : null}

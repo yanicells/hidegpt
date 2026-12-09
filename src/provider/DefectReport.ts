@@ -4,7 +4,7 @@ import * as Cause from 'effect/Cause'
 import * as Effect from 'effect/Effect'
 import * as Random from 'effect/Random'
 
-import { type ExpectedError, isExpectedError, type ProviderError } from './errors'
+import { type ExpectedError, isExpectedError, isRefusal, type ProviderError } from './errors'
 
 /** Eight hex digits that tie a line on screen to its line in the log. */
 export const newReportId: Effect.Effect<string> = Effect.map(Random.nextIntBetween(0, 0xffff_ffff), (id) =>
@@ -99,7 +99,8 @@ export function errorLogFields(error: ExpectedError): Record<string, unknown> {
 /**
  * What failed, for the page to word (`present.ts`): the expected error, or
  * null for a defect or a bare interruption, and the report id its log line
- * carries. A rejection ("there is nothing to send") is not logged, so has none.
+ * carries. A refusal ("there is nothing to send", `isRefusal`) is not logged,
+ * so has none.
  */
 export interface FailureReport {
   readonly error: ExpectedError | null
@@ -108,10 +109,15 @@ export interface FailureReport {
 
 /**
  * Logs a tagged error as a warning by its fields, under a report id, and
- * returns the id. A defect error keeps the id its defect was logged under.
+ * returns the id: the one the banner shows. A defect error keeps the id its
+ * defect was logged under. Nothing is logged, and there is no id, for a
+ * refusal (`isRefusal`) or a library still connecting; a library that failed
+ * to connect returns its failure's id, whose line has the cause.
  */
-export const reportError = (message: string, error: ProviderError): Effect.Effect<string> =>
+export const reportError = (message: string, error: ProviderError): Effect.Effect<string | null> =>
   Effect.gen(function* () {
+    if (error._tag === 'ProviderNotReadyError') return error.reportId ?? null
+    if (isRefusal(error)) return null
     const reportId = error._tag === 'ProviderDefectError' ? error.reportId : yield* newReportId
     yield* Effect.logWarning(message).pipe(Effect.annotateLogs({ ...errorLogFields(error), reportId }))
     return reportId
@@ -119,7 +125,7 @@ export const reportError = (message: string, error: ProviderError): Effect.Effec
 
 /**
  * What a failed effect reports. A tagged error is logged as a warning by its
- * fields (unless it only says the request could not happen right now); a
+ * fields (unless it is a refusal: the request could not happen right now); a
  * defect, or a failure that is not a tagged error, is logged in full. Either
  * way the page gets a report id, never the raw text. A defect anywhere in the
  * cause wins, even beside a tagged error.

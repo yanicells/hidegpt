@@ -15,7 +15,7 @@ import { makeFakeClaude } from '../claude/FakeClaude'
 import * as CodexAdapter from '../codex/CodexAdapter'
 import { agentItem, makeFakeCodex, rpcFailure, stubTurn, userItem, type FakeCodexOptions } from '../codex/FakeCodex'
 import { describeFailure } from '../provider/DefectReport'
-import { ProviderTimeoutError } from '../provider/errors'
+import { ProviderRequestError, ProviderTimeoutError } from '../provider/errors'
 import type { ProviderAdapter } from '../provider/ProviderAdapter'
 import type { Snapshot } from '../shared/model'
 import { layerAdapters, layerLoaders } from './ProviderRegistry'
@@ -352,6 +352,48 @@ describe('ProviderSessionManager', () => {
       const done = yield* Fiber.join(loaded)
       expect(done.blocks.map((block) => block.id)).toEqual(['u0', 'u1', 'a1'])
       expect(done.hasOlder).toBe(false)
+    }),
+  )
+
+  it.effect('a document list that fails says so in Docs’ words, with the report id its log line carries', () =>
+    Effect.gen(function* () {
+      const { manager } = yield* setup({
+        handlers: { 'thread/list': () => Effect.fail(rpcFailure('ZZPROV listing failed')) },
+      })
+      const { error } = yield* until(manager, (snapshot) => snapshot.error !== null)
+      expect(error).toMatch(/^Docs couldn’t finish\. Try again\. \(Report [0-9a-f]{8}\)$/)
+      expect(error).not.toContain('ZZPROV')
+    }),
+  )
+
+  it.effect('a library that cannot connect says so, and a command waiting on it reads the same sentence', () =>
+    Effect.gen(function* () {
+      const codex = CodexAdapter.make(makeFakeCodex().connect)
+      const refusing: ProviderAdapter = {
+        ...codex,
+        openSession: Effect.fail(
+          new ProviderRequestError({ provider: 'codex', operation: 'initialize', detail: 'ZZPROV refused' }),
+        ),
+      }
+      const manager = yield* Manager.make({ defaultCwd: () => '/tmp/docs', openExternal: () => Effect.void }).pipe(
+        Effect.provide(layerAdapters({ codex: refusing })),
+      )
+      yield* manager.start('codex')
+      const { error } = yield* until(manager, (snapshot) => snapshot.status === 'error')
+      expect(error).toMatch(/^Docs couldn’t connect\. Try again\. \(Report [0-9a-f]{8}\)$/)
+      // An adapter's notice on the banner never becomes the command's sentence.
+      yield* manager.notify('ZZPROV notice')
+      const exit = yield* Effect.exit(manager.dispatch({ op: 'openThread', threadId: 'thr_1' }))
+      if (Exit.isSuccess(exit)) return expect.fail('opening a document on a library that cannot connect succeeded')
+      const banner = presentReport(yield* describeFailure(exit.cause))
+      expect(banner).toMatch(/^Docs couldn’t connect\. Try again\. \(Report [0-9a-f]{8}\)$/)
+      // The command connects again, which fails under a new id. A command that leaves the banner alone
+      // shows that banner's id, so "Details" leads to the log line with the cause.
+      const created = yield* Effect.exit(manager.dispatch({ op: 'newDocument', projectId: null }))
+      if (Exit.isSuccess(created)) return expect.fail('a new document on a library that cannot connect succeeded')
+      const { error: shown } = yield* manager.snapshot
+      expect(shown).toMatch(/\(Report [0-9a-f]{8}\)$/)
+      expect(presentReport(yield* describeFailure(created.cause))).toBe(shown)
     }),
   )
 

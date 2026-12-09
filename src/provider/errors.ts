@@ -33,8 +33,38 @@ export const Rejection = Schema.Literals([
   'no_model',
   'session_ended',
   'library_unavailable',
+  'open_elsewhere',
+  'sign_in_unsupported',
 ])
 export type Rejection = typeof Rejection.Type
+
+/**
+ * Whether a reason means something went wrong (logged, with a report id the
+ * banner shows) or only that the request can't happen right now (the person
+ * can fix it; nothing to report).
+ */
+const WENT_WRONG: Record<Rejection, boolean> = {
+  nothing_to_send: false,
+  // From an adapter, busy means main and the adapter disagree on whether a turn is open.
+  busy: true,
+  document_gone: false,
+  document_missing: true,
+  stop_failed: false,
+  needs_folder: false,
+  needs_git_folder: false,
+  sign_in_elsewhere: false,
+  tools_in_terminal: false,
+  attachment_unreadable: true,
+  attachment_unsupported: false,
+  // Not a disagreement: the turn can end while main's reply is on its way (TurnController.resolveApproval).
+  request_gone: false,
+  answer_refused: true,
+  no_model: false,
+  session_ended: true,
+  library_unavailable: true,
+  open_elsewhere: false,
+  sign_in_unsupported: false,
+}
 
 /** A request (or the startup handshake) took longer than its deadline. The sentence is STL-2's; the log has the fields. */
 export class ProviderTimeoutError extends Schema.TaggedError<ProviderTimeoutError>()('ProviderTimeoutError', {
@@ -82,16 +112,21 @@ export class NotLoggedInError extends Schema.TaggedError<NotLoggedInError>()('No
   }
 }
 
+/** A request error the adapter could class like a failed turn: the page says that class's sentence. */
+export const RequestFailureClass = Schema.Literals(['usage_limit', 'auth'])
+
 /**
  * The provider answered with an error, or the adapter refused the request.
- * `detail` is the provider's own text and never reaches the page; `reason`,
- * when the adapter knows it, picks the page's sentence.
+ * `detail` is the provider's own text and never reaches the page. `reason`
+ * (a refusal) or `failure` (a turn failure class), when the adapter knows one,
+ * picks the page's sentence.
  */
 export class ProviderRequestError extends Schema.TaggedError<ProviderRequestError>()('ProviderRequestError', {
   provider: ProviderId,
   operation: Schema.String,
   detail: Schema.String,
   reason: Schema.optionalKey(Rejection),
+  failure: Schema.optionalKey(RequestFailureClass),
 }) {
   override get message(): string {
     return this.detail
@@ -100,11 +135,14 @@ export class ProviderRequestError extends Schema.TaggedError<ProviderRequestErro
 
 /**
  * A command needs a connection that is not up (still connecting, or failed).
- * `detail` is the library's banner text, already in Docs' words, when it failed.
+ * When it failed, `detail` is why, as `present.ts` worded the library's
+ * `connectFailure` (never an adapter's text), and `reportId` is the id that
+ * failure was logged under.
  */
 export class ProviderNotReadyError extends Schema.TaggedError<ProviderNotReadyError>()('ProviderNotReadyError', {
   provider: ProviderId,
   detail: Schema.NullOr(Schema.String),
+  reportId: Schema.optionalKey(Schema.String),
 }) {
   override get message(): string {
     return this.detail ?? `${providerLabel(this.provider)} is not connected yet.`
@@ -150,6 +188,16 @@ export const endsConnection = (error: ProviderError): boolean =>
   error._tag === 'ProcessExitedError' || error._tag === 'ProviderTimeoutError' || error._tag === 'ProviderDefectError'
 
 export type ExpectedError = ProviderError | CommandRejectedError
+
+/**
+ * A request turned down because it can't happen right now: every
+ * `CommandRejectedError`, and a provider refusal whose reason says the same.
+ * Nothing went wrong, so it is not logged and has no report id. (`stop_failed`
+ * is logged where it happens, by the error behind it.)
+ */
+export const isRefusal = (error: ExpectedError): boolean =>
+  error._tag === 'CommandRejectedError' ||
+  (error._tag === 'ProviderRequestError' && error.reason !== undefined && !WENT_WRONG[error.reason])
 
 /** A failure Docs expects (one of the errors above); anything else is a defect. */
 export const isExpectedError: (error: unknown) => error is ExpectedError = Schema.is(
