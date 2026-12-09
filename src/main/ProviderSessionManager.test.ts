@@ -366,6 +366,49 @@ describe('ProviderSessionManager', () => {
     }),
   )
 
+  it.effect('a send given up after its answer began keeps the question beside the partial answer', () =>
+    Effect.gen(function* () {
+      const codex: { peer?: ReturnType<typeof makeFakeCodex> } = {}
+      // Codex starts the turn and begins answering, but its reply to turn/start never comes.
+      const { peer, manager } = yield* setup({
+        reply: null,
+        handlers: {
+          'turn/start': () =>
+            Effect.gen(function* () {
+              const peer = codex.peer!
+              yield* peer.notify('turn/started', { threadId: 'thr_1', turn: stubTurn('turn_1', [], 'inProgress') })
+              yield* peer.notify('item/agentMessage/delta', {
+                threadId: 'thr_1',
+                turnId: 'turn_1',
+                itemId: 'a1',
+                delta: 'Partly',
+              })
+              return yield* Effect.never
+            }),
+        },
+      })
+      codex.peer = peer
+      yield* manager.dispatch({ op: 'openThread', threadId: 'thr_1' })
+      const sending = yield* Effect.forkScoped(
+        Effect.exit(manager.dispatch({ op: 'send', ...doc('thr_1'), text: 'Hi' })),
+      )
+      yield* until(manager, (snapshot) => snapshot.streaming)
+      yield* settle
+      yield* TestClock.adjust('61 seconds')
+      expect(Exit.isFailure(yield* Fiber.join(sending))).toBe(true)
+      yield* settle
+      const snapshot = yield* manager.snapshot
+      expect(snapshot.streaming).toBe(false)
+      expect(snapshot.blocks.map((block) => [block.kind, 'text' in block ? block.text : null])).toEqual([
+        ['user', 'Hi'],
+        ['agent', 'Partly'],
+      ])
+      expect(peer.calls.filter((call) => call.method === 'turn/interrupt').map((call) => call.params)).toEqual([
+        { threadId: 'thr_1', turnId: 'turn_1' },
+      ])
+    }),
+  )
+
   it.effect('refuses an empty send so the composer keeps the draft', () =>
     Effect.gen(function* () {
       const { manager } = yield* setup()
