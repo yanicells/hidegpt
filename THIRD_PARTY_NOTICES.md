@@ -44,13 +44,15 @@ Adapted from T3 Code commits 8a14762c and 5c6f2f12; each item says which.
     `apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts`;
     `apps/server/src/provider/codexUsageLimits.ts`), MCP elicitation app names
     and replies, including the one-time choice picked on Allow
-    (`apps/server/src/provider/CodexMcpElicitation.ts`), and
-    MCP tool titles (`apps/server/src/provider/CodexToolPresentation.ts`), from
-    commit 5c6f2f12.
+    (`apps/server/src/provider/CodexMcpElicitation.ts`),
+    MCP tool titles (`apps/server/src/provider/CodexToolPresentation.ts`), and
+    the managed sharing error codes (`apps/server/src/provider/CodexManagedErrors.ts`),
+    from commit 5c6f2f12.
   - `src/codex/CodexAdapter.ts`: subagent threads linked to their parent, with
     their requests and Stop routed to the document that started them, a stopped
-    document's end held until its subagents end, and a turn's failure kept with
-    that turn, from `CodexAdapterV2.ts` (commit 5c6f2f12).
+    document's end held until its subagents end, a turn's failure kept with
+    that turn, and the notifications it opts out of in `initialize`
+    (`optOutNotificationMethods`), from `CodexAdapterV2.ts` (commit 5c6f2f12).
   - `src/opencode/OpenCodeAdapter.ts`: message ids in OpenCode's format
     (`makeMessageIds`) and a set of busy sessions like `busySessionIds`, used
     here so a repeated busy status starts no new turn, both from
@@ -226,7 +228,13 @@ Adapted from T3 Code commits 8a14762c and 5c6f2f12; each item says which.
     `packages/provider-core/src/server/failure.ts`; and
     `src/provider/turnTracker.ts`, the pending-turn registration (`pendingRootTurns`,
     `registerRootTurn`) from
-    `apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts`.
+    `apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts`, and stopping a
+    native turn that starts after its send was given up, from
+    `apps/server/src/orchestration-v2/ProviderTurnStartService.ts`;
+    `src/provider/turnGate.ts`, pairing a Stop with its send by turn id and ending
+    a send that a Stop caught before its provider start, from
+    `ProviderTurnStartService.ts` (`shouldStartProviderTurn`) and
+    `RunExecutionService.ts`.
   - `src/main/loginShellPath.ts`: reading PATH from the login shell between
     markers (`-ilc`, a detached probe with a timeout, clearing a DEBUG trap),
     trying the shell candidates in order, merging it ahead of the inherited
