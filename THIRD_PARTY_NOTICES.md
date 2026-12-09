@@ -135,6 +135,9 @@ Adapted from T3 Code commits 8a14762c and 5c6f2f12; each item says which.
     worded by a fixed table per request kind rather than the request's own
     text, from `apps/web/src/components/chat/TimelinePendingApprovalRow.tsx`
     (commit 5c6f2f12).
+  - `src/renderer/src/components/document/ToolMenuPanels.tsx`: the align palette's
+    radio group and radio items, from `MenuRadioGroup` and `MenuRadioItem` in
+    `apps/web/src/components/ui/menu.tsx` (commit 5c6f2f12).
   - `src/renderer/src/components/layout/Banners.tsx`: one lane of notices and
     a dismissal that clears the error, from
     `apps/web/src/components/chat/ChatBannerLane.tsx` and `ThreadErrorBanner.tsx`
@@ -142,6 +145,12 @@ Adapted from T3 Code commits 8a14762c and 5c6f2f12; each item says which.
   - `src/renderer/src/session-bridge.ts`: selector subscriptions that skip
     streamed text, after `packages/client-runtime/src/state/threadDetail.ts`
     (commit 8a14762c).
+  - `src/renderer/src/session-bridge.ts`: the row list that holds while text
+    streams and a subscription per block (`useBlockRows`, `useBlock`), after the
+    timeline items and per-message text atoms in
+    `packages/client-runtime/src/state/threadDetail.ts`; and
+    `src/renderer/src/test/renderCounter.ts`, from `apps/web/test/renderCounter.ts`
+    (commit 5c6f2f12).
   - `src/shared/channels.ts`, the IPC tables in `src/shared/contracts.ts`,
     `src/main/ipc.ts` (with its test), the sender guard in `src/main/app.ts`
     and `src/preload/index.ts`: channel names, typed invoke and sync channels
@@ -169,6 +178,21 @@ Adapted from T3 Code commits 8a14762c and 5c6f2f12; each item says which.
   - `scripts/bench/probe.cjs`: counting React commits and component renders
     through a stand-in DevTools hook (`installReactCounter`), from
     `apps/web/test/renderCounter.ts` at commit 5c6f2f12.
+  - `src/renderer/src/shortcuts.ts` (commit 5c6f2f12): matching a shortcut
+    by exact modifiers, with Mod as Cmd on macOS and Ctrl elsewhere, and by
+    physical key code as a fallback, from `matchesKeybindingShortcut` in
+    `packages/shared/src/keybindingMatching.ts`.
+  - `src/renderer/src/components/document/DocContextMenu.tsx` and
+    `DocContextPopup.tsx` (commit 5c6f2f12): reading the right-clicked target
+    (selection, editable field) and enabling only the rows that apply, from
+    the context-menu handler in `apps/desktop/src/window/DesktopWindow.ts` and
+    `apps/web/src/contextMenuFallback.ts`; giving focus back to the element
+    focused before the menu, only while focus is still in it, from
+    `showContextMenuFallback` in `contextMenuFallback.ts`.
+  - `src/renderer/src/chunkReload.ts` (commit 5c6f2f12): reloading the
+    window when a lazy chunk fails to load, at most once every five minutes,
+    guarded by a `sessionStorage` timestamp, from `apps/web/src/lib/chunkReloadGuard.ts` and its
+    `vite:preloadError` listener in `apps/web/src/main.tsx`.
   - `src/renderer/src/components/ui/`: these Base UI wrappers, adapted from
     `apps/web/src/components/ui/` at commit 8a14762c (each keeps a header
     pointing to its source):

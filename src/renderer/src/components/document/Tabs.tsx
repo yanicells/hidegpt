@@ -1,9 +1,9 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { cn } from '../ui/cn'
 import { MIcon } from '../ui/MaterialIcon'
 import { Tip } from '../ui/tooltip'
-import type { OutlineEntry } from './outline'
+import { sameEntry, type OutlineEntry } from './outline'
 import { useReadingSection } from './useReadingSection'
 
 const NARROW = '(max-width: 960px)'
@@ -15,7 +15,8 @@ const NARROW = '(max-width: 960px)'
  * top of the canvas, or the one you just clicked until you scroll. The ←
  * collapses the panel to a round button; narrow windows start collapsed. A
  * streamed delta rebuilds the entries but rarely changes one, so the panel
- * re-renders only when it does, or when a heading crosses the reading line.
+ * re-renders only when it does, or when a heading crosses the reading line,
+ * and then only the entries that changed.
  * While suggestion cards need the room, the panel folds away on its own.
  */
 type TabsProps = {
@@ -71,6 +72,13 @@ export const Tabs = memo(function Tabs({ entries, onNew, onJump, autoCollapse = 
     }
     return () => controller.abort()
   }, [pinned])
+  const pick = useCallback(
+    (entry: OutlineEntry) => {
+      setPinned(entry.key)
+      onJump(entry)
+    },
+    [onJump],
+  )
   const known = (key: string | null) => key !== null && entries.some((entry) => entry.key === key)
   // Without an observer (or before its first report) the latest question is active.
   const active = known(pinned)
@@ -148,29 +156,60 @@ export const Tabs = memo(function Tabs({ entries, onNew, onJump, autoCollapse = 
       ) : (
         <ol className="doc-outline">
           {entries.map((entry) => (
-            <li key={entry.key}>
-              {/* A clipped heading shows in full on hover. */}
-              <Tip label={truncate(entry.text) === entry.text ? undefined : entry.text} side="right">
-                <button
-                  type="button"
-                  className={cn('outline-item', entry.level === 2 && 'sub', active === entry.key && 'active')}
-                  data-testid={`outline-${entry.key}`}
-                  aria-current={active === entry.key ? 'location' : undefined}
-                  onClick={() => {
-                    setPinned(entry.key)
-                    onJump(entry)
-                  }}
-                >
-                  {truncate(entry.text)}
-                </button>
-              </Tip>
-            </li>
+            <OutlineItem key={entry.key} entry={entry} active={active === entry.key} onPick={pick} />
           ))}
         </ol>
       )}
     </aside>
   )
 }, sameTabs)
+// The build renames a function expression that shadows its binding (`Tabs2`); name it for DevTools and tests.
+Tabs.displayName = 'Tabs'
+
+type OutlineItemProps = {
+  entry: OutlineEntry
+  active: boolean
+  onPick: (entry: OutlineEntry) => void
+}
+
+/**
+ * One outline entry. It compares entries by content: a block gets a new object
+ * when text streams into it or when earlier text is loaded above it, and its
+ * headings usually stay the same. So a new heading, or a page of earlier
+ * turns, renders only the entries that are new or changed.
+ */
+const OutlineItem = memo(function OutlineItem({ entry, active, onPick }: OutlineItemProps) {
+  const text = truncate(entry.text)
+  const button = (
+    <button
+      type="button"
+      className={cn('outline-item', entry.level === 2 && 'sub', active && 'active')}
+      data-testid={`outline-${entry.key}`}
+      aria-current={active ? 'location' : undefined}
+      onClick={() => onPick(entry)}
+    >
+      {text}
+    </button>
+  )
+  // A clipped heading shows in full on hover; the others skip the tooltip's render.
+  return (
+    <li>
+      {text === entry.text ? (
+        button
+      ) : (
+        <Tip label={entry.text} side="right">
+          {button}
+        </Tip>
+      )}
+    </li>
+  )
+}, sameItem)
+// The build renames a function expression that shadows its binding (`OutlineItem2`); name it for DevTools and tests.
+OutlineItem.displayName = 'OutlineItem'
+
+function sameItem(a: OutlineItemProps, b: OutlineItemProps): boolean {
+  return a.active === b.active && a.onPick === b.onPick && sameEntry(a.entry, b.entry)
+}
 
 function sameTabs(a: TabsProps, b: TabsProps): boolean {
   return (
