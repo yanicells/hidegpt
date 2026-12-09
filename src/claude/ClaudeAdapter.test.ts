@@ -566,7 +566,11 @@ describe('ClaudeAdapter', () => {
       yield* until(() => requests(events).length === 1)
       fake.queries[0]?.push(resultFrame())
       yield* until(() => ended(events).length === 1)
-      expect(yield* Effect.promise(() => asked.result)).toMatchObject({ behavior: 'deny', toolUseID: 'toolu_1' })
+      expect(yield* Effect.promise(() => asked.result)).toEqual({
+        behavior: 'deny',
+        message: presentDecline('stopped'),
+        toolUseID: 'toolu_1',
+      })
       const late = yield* Effect.flip(session.respond(DOC, 'approval-toolu_1', { accept: true, answers: {} }))
       expect(late).toMatchObject({ _tag: 'ProviderRequestError', reason: 'request_gone' })
     }),
@@ -686,7 +690,11 @@ describe('ClaudeAdapter', () => {
       const withdrawn = fake.queries[0]!.askTool('Bash', { command: 'ls' }, 'toolu_2')
       yield* until(() => requests(events).length === 2)
       withdrawn.abort()
-      expect(yield* Effect.promise(() => withdrawn.result)).toMatchObject({ behavior: 'deny' })
+      expect(yield* Effect.promise(() => withdrawn.result)).toEqual({
+        behavior: 'deny',
+        message: presentDecline('stopped'),
+        toolUseID: 'toolu_2',
+      })
       yield* until(() => requests(events).some((item) => item.status === 'expired'))
       expect(requests(events).find((item) => item.status === 'expired')).toMatchObject({ id: 'approval-toolu_2' })
     }),
