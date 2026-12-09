@@ -193,6 +193,8 @@ prompt to a model.
 
 - **Codex**: the vendored client's schemas are regenerated from the installed CLI
   (`pnpm protocol`; `pnpm protocol --check` fails when the CLI version differs).
+  Only the methods Docs uses are generated (`scripts/allowlist.ts` in the vendored
+  package); Codex notifications outside that list are ignored.
   Project creation and thread project assignment use the generated
   `project/create` and `thread/start` schemas. Older CLIs are not supported:
   Docs no longer answers their `currentTime/read` server request, which 0.172.0
@@ -222,8 +224,9 @@ HideGPT's architecture and the source of reused code. The Effect client for
 T3 Code, and the provider adapters, session manager, process supervision, and
 replay tests follow its patterns, as do smaller pieces of the OpenCode and Claude
 adapters (each marked in place). In the window, the cached Markdown renderer and
-streaming block splitter come from T3 Code's web app, and the store's selectors
-follow its thread-detail state. The tooling follows T3 Code too: the oxlint rules,
+streaming block splitter come from T3 Code's web app, the store's selectors
+follow its thread-detail state, and the font menu adds its faces the way T3's
+terminal adds its symbols font. The tooling follows T3 Code too: the oxlint rules,
 Effect diagnostics, knip config, CI workflow, pre-commit checks, and VS Code setup are adapted
 from its setup, and the wire-size budget test follows its transport payload tests.
 T3 Code is MIT licensed, Copyright (c) 2026

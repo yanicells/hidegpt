@@ -58,9 +58,12 @@ jobs:
       - name: Check unused code
         run: pnpm knip
 
-      # Catches bundle-only breakage (bad imports, Vite config) that tsc misses.
-      - name: Build
-        run: pnpm build
+      # Each scan builds what it scans, so this also catches bundle-only breakage (bad imports, Vite
+      # config) that tsc misses. No banned word in the built renderer or preload, for the shared build
+      # (what `pnpm dist` ships by default) and the personal one (scripts/stealth-allow.json lists the
+      # exceptions).
+      - name: Build and stealth scan
+        run: pnpm stealth:scan:shared && pnpm stealth:scan
 
       # The bundle-size budgets need a build but no app window, so they run here; the
       # rest of the perf budgets run locally (pnpm bench:check, docs/performance.md).

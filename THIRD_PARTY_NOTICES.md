@@ -21,6 +21,9 @@ Adapted from T3 Code commits 8a14762c and 5c6f2f12; each item says which.
     ends the protocol on a defect in its reader or writer, as on a transport
     error, and answers a request handler's defect with an internal error
     (marked `HideGPT:`; tested in `protocol.defect.test.ts`).
+  - Local change, not in T3: the schema generator emits only the methods in
+    `scripts/allowlist.ts` and the schemas they reach, without `description`
+    annotations (marked `HideGPT:`; tested in `scripts/allowlist.test.ts`).
   - Replay fixtures, from commit 5c6f2f12: `scripts/record-codex-replay.ts`
     and `src/codex/replay.ts` (the recording protocol logger), from
     `apps/server/scripts/record-codex-app-server-replay-fixture.ts`;
@@ -66,6 +69,14 @@ Adapted from T3 Code commits 8a14762c and 5c6f2f12; each item says which.
     and `apps/server/src/provider/ClaudeProvider.ts` (commit 8a14762c).
   - `src/claude/mapping.ts`: `isSignedIn` and `resultError`, from the same two
     files (commit 8a14762c).
+  - Tool kinds and failure classes (commit 5c6f2f12): `toolKind` in
+    `src/claude/mapping.ts` (`CLAUDE_KNOWN_TOOL_CLASSIFICATIONS`) and the
+    `<synthetic>` notice and `[ede_diagnostic]` handling in `resultError`, from
+    `apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts`; `toolKind`
+    and `readOutput` in `src/opencode/mapping.ts`, from
+    `packages/provider-opencode/src/server/toolItems.ts`, and its permission
+    card titles, from `openCodePermissionRequestKind` in
+    `packages/provider-opencode/src/server/adapter.ts`.
   - `src/main/index.ts`: booting through a small entry that turns on Node's
     compile cache before the app loads, from `apps/desktop/src/boot.ts` and
     `apps/desktop/src/compileCache.ts` (commit 8a14762c); and the About panel
@@ -104,10 +115,18 @@ Adapted from T3 Code commits 8a14762c and 5c6f2f12; each item says which.
     `apps/desktop/src/window/DesktopApplicationMenu.test.ts`.
   - `src/renderer/src/components/layout/RenderErrorBoundary.tsx` (commit
     5c6f2f12): from `apps/web/src/components/RenderErrorBoundary.tsx`.
+  - `src/renderer/src/fontMenu.ts` (commit 5c6f2f12): bundled faces added
+    through `.woff2?url` imports, `new FontFace` and `document.fonts.add`, from
+    `apps/web/src/terminal/ghostty/surface.ts`.
   - `src/main/ProviderSessionManager.ts` and `src/opencode/OpenCodeAdapter.ts`:
     handling a defect in a long-lived fiber with `Effect.catchCause` and
     re-interrupting on interruption, from
     `packages/provider-opencode/src/server/adapter.ts` (commit 8a14762c).
+  - `src/main/session/TurnController.ts` (commit 5c6f2f12): commands that name
+    their document and act there or refuse, a stop whose result is checked,
+    and the unresponsive-stop case, from
+    `apps/server/src/orchestration-v2/ProviderTurnControlService.ts`,
+    `ProviderTurnStartService.ts` and `RuntimeRequestService.ts`.
   - `src/renderer/src/session-bridge.ts` and `components/document/Approval.tsx`:
     failed commands kept as a local error and replies tracked while they are
     on their way, from `apps/web/src/components/chat/usePendingThreadRequests.ts`
@@ -186,8 +205,10 @@ Adapted from T3 Code commits 8a14762c and 5c6f2f12; each item says which.
     `packages/shared/src/logging.ts` (`makeAsyncRotatingFileSink`); the main
     NDJSON logger, after `apps/server/src/serverLogger.ts` and
     `observability/Observability.ts`; the provider event log with its batching
-    writer and skipped text deltas, after
-    `apps/server/src/provider/EventNdjsonLogger.ts`; and logging only defects,
+    writer, schema-encoded lines and skipped text deltas, after
+    `apps/server/src/provider/EventNdjsonLogger.ts`, and its replay through the
+    reducer (`src/main/session/replay.ts`), after
+    `apps/server/src/orchestration-v2/testkit/ProjectionReplay.ts`; and logging only defects,
     from `apps/server/src/observability/DefectReporter.ts`, now in
     `src/provider/DefectReport.ts`; and redacting logged causes
     (`src/main/logging/redact.ts`), from `redactCauseCredentials` in
@@ -201,6 +222,15 @@ Adapted from T3 Code commits 8a14762c and 5c6f2f12; each item says which.
     code, signing only when asked and dropping empty signing variables, and the
     sandboxed preload check, from `scripts/build-desktop-artifact.ts` and
     `apps/desktop/scripts/verify-preload-bundle.mjs` (commit 5c6f2f12).
+  - The canonical turn contract (commit 5c6f2f12): `src/provider/events.ts`,
+    the terminal event and typed items after
+    `packages/provider-core/src/server/ProviderAdapter.ts` and the failure
+    classes of `packages/contracts/src/orchestrationV2.ts`;
+    `src/provider/failure.ts`, redaction and bounding from
+    `packages/provider-core/src/server/failure.ts`; and
+    `src/provider/turnTracker.ts`, the pending-turn registration (`pendingRootTurns`,
+    `registerRootTurn`) from
+    `apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts`.
   - `src/main/loginShellPath.ts`: reading PATH from the login shell between
     markers (`-ilc`, a detached probe with a timeout, clearing a DEBUG trap),
     trying the shell candidates in order, merging it ahead of the inherited
@@ -215,6 +245,15 @@ Adapted from T3 Code commits 8a14762c and 5c6f2f12; each item says which.
     taken as is, entries unquoted and de-duplicated, a regular file with the
     execute bit), from `packages/shared/src/shell.ts`
     `resolveCommandPathForPlatform` and `canExecuteFile` (commit 5c6f2f12).
+  - `src/provider/contract.testkit.ts`: the adapter contract suite, with one
+    test per scenario per adapter (`itRunsReplayFixtures`), the scenario names, and
+    the hold-and-release start gate, from
+    `apps/server/src/orchestration-v2/testkit/ProviderReplayFixtures.ts` and its
+    `fixtures/` and `packages/provider-testing/src/replayGate.ts`; its traps
+    come from `docs/orchestration-v2/testing-strategy.md` and
+    `docs/internals/adding-a-provider.md` (commit 5c6f2f12).
+  - `src/provider/contract.checks.ts`: the suite's stream checker and known-gap
+    guard, split out of `contract.testkit.ts` (same sources, commit 5c6f2f12).
 - License: MIT
 
 ```
@@ -253,7 +292,7 @@ The full license text is in `src/renderer/src/components/ui/symbols.LICENSE.txt`
 
 Google Sans Flex (`@fontsource-variable/google-sans-flex`) and Roboto
 (`@fontsource/roboto`) are installed as npm packages and bundled at build time.
-So are the unmodified faces the font menu previews (`src/renderer/src/fonts.ts`):
+So are the unmodified faces the font menu previews (`src/renderer/src/fontMenu.ts`):
 Amatic SC, Caladea, Carlito, Caveat, Comfortaa, EB Garamond, Lexend, Lobster,
 Lora, Merriweather, Montserrat, Nunito, Open Sans, Oswald, Pacifico, Playfair
 Display, Roboto Mono and Spectral. Each package ships its license as `LICENSE`.
