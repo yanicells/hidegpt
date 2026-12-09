@@ -8,7 +8,7 @@ import type { FindTargets } from './FindCard'
 // keeping them out of the entry chunk; only this queue is in it.
 const DocExtras = lazy(() => import('./DocExtras').then((module) => ({ default: module.DocExtras })))
 
-/** A key press as it was, enough for DocShortcuts to act on it later. */
+/** A key press, enough for DocShortcuts to act on it later. */
 export type EarlyKey = Pick<
   KeyboardEvent,
   'key' | 'code' | 'metaKey' | 'ctrlKey' | 'shiftKey' | 'altKey' | 'isComposing' | 'defaultPrevented'
@@ -51,10 +51,10 @@ export function DocExtrasMount(props: FindTargets & { pageRef: RefObject<HTMLEle
 
   useMenuAction(addMenu)
   useEffect(() => {
+    // The event itself is kept: its fields stay readable after dispatch, and a later
+    // handler's preventDefault still shows when DocShortcuts reads it.
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey)) return
-      const { key, code, metaKey, ctrlKey, shiftKey, altKey, isComposing, defaultPrevented } = event
-      addKey({ key, code, metaKey, ctrlKey, shiftKey, altKey, isComposing, defaultPrevented })
+      if (event.metaKey || event.ctrlKey) addKey(event)
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
