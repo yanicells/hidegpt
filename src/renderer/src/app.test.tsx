@@ -817,8 +817,9 @@ describe('composer attachments', () => {
     const png = new File([new Uint8Array([1])], 'a.png', { type: 'image/png' })
     const gif = new File([new Uint8Array([2])], 'b.gif', { type: 'image/gif' })
     fireEvent.paste(composer, { clipboardData: { files: [png, gif] } })
-    expect(await screen.findByTestId('error-banner')).toBeInTheDocument()
-    expect(screen.queryByText(/disk space/)).toBeNull()
+    expect(await screen.findByTestId('error-banner')).toHaveTextContent(
+      'Docs could not save that image. Check your disk space.',
+    )
     expect(screen.getByTestId('composer-images').querySelectorAll('img')).toHaveLength(1)
   })
 
@@ -841,16 +842,14 @@ describe('failures and replies', () => {
     const user = userEvent.setup()
     mount(doc, (command) => (command.op === 'send' ? 'Wait for the current answer to finish.' : null))
     await user.type(screen.getByTestId('composer'), 'Why is it green?{Enter}')
-    expect(await screen.findByTestId('error-banner')).toHaveTextContent('Something went wrong. Try again.')
-    expect(screen.queryByText(/current answer/)).toBeNull()
+    expect(await screen.findByTestId('error-banner')).toHaveTextContent('Wait for the current answer to finish.')
     expect(screen.getByTestId('composer')).toHaveValue('Why is it green?')
   })
 
-  it('shows a library error as a snackbar with Docs wording, never its text', async () => {
+  it('shows a library error’s sentence as a snackbar, with Reload', async () => {
     const user = userEvent.setup()
     const { calls } = mount({ status: 'error', error: 'Docs couldn’t reach this library.' })
-    expect(screen.getByRole('alert')).toHaveTextContent('Something went wrong. Try again.')
-    expect(screen.queryByText(/reach this library/)).toBeNull()
+    expect(screen.getByRole('alert')).toHaveTextContent('Docs couldn’t reach this library.')
     expect(screen.getByTestId('thread-thr_1')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Reload' }))
     expect(calls).toContainEqual({ op: 'refresh' })
