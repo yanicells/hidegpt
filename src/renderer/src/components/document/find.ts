@@ -49,8 +49,8 @@ function collapse(text: string): string {
   return text.replace(/[ \t\n\r\f]+/g, ' ')
 }
 
-/** Builds a run's rendered text and offset map from its nodes, one `pre` flag per node. */
-function finish(nodes: Text[], pre: boolean[]): Run {
+/** Builds a run's rendered text and offset map from its nodes; `pre` keeps every space. */
+function finish(nodes: Text[], pre: boolean): Run {
   const starts: number[] = []
   let raw = 0
   let text = ''
@@ -58,12 +58,12 @@ function finish(nodes: Text[], pre: boolean[]): Run {
   // Collapsible whitespace is not drawn at the start of a paragraph, so it starts as if after a space...
   let spaced = true
   let trailing = false
-  for (const [index, node] of nodes.entries()) {
+  for (const node of nodes) {
     starts.push(raw)
     const data = node.data
     for (let at = 0; at < data.length; at++) {
       const code = data.charCodeAt(at)
-      if (!pre[index] && isSpace(code)) {
+      if (!pre && isSpace(code)) {
         if (!spaced) {
           text += ' '
           map.push(raw + at)
@@ -85,15 +85,20 @@ function finish(nodes: Text[], pre: boolean[]): Run {
     text = text.slice(0, -1)
     map.pop()
   }
-  return { nodes, starts, text, map, pre: pre.every(Boolean) }
+  return { nodes, starts, text, map, pre }
 }
 
-/** The page's text under `root`, one run per paragraph. */
+/** The page's text under `root`, one run per paragraph that has any; whitespace between blocks is none. */
 export function collectRuns(root: Element): Run[] {
   const runs: Run[] = []
   let nodes: Text[] = []
-  let pre: boolean[] = []
-  let owner: Element | null = null
+  let owner: Element = root
+  const close = () => {
+    // A paragraph is a `pre` block or sits in none: PARAGRAPH stops at `pre`.
+    const run = finish(nodes, owner.closest('pre') !== null)
+    if (run.text.trim()) runs.push(run)
+    nodes = []
+  }
   const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
     acceptNode: (node) =>
       node.parentElement?.closest(SKIP) || !node.nodeValue ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
@@ -101,16 +106,11 @@ export function collectRuns(root: Element): Run[] {
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     const text = node as Text
     const paragraph = text.parentElement?.closest(PARAGRAPH) ?? root
-    if (paragraph !== owner && nodes.length > 0) {
-      runs.push(finish(nodes, pre))
-      nodes = []
-      pre = []
-    }
+    if (paragraph !== owner && nodes.length > 0) close()
     owner = paragraph
     nodes.push(text)
-    pre.push(Boolean(text.parentElement?.closest('pre')))
   }
-  if (nodes.length > 0) runs.push(finish(nodes, pre))
+  if (nodes.length > 0) close()
   return runs
 }
 

@@ -48,6 +48,13 @@ describe('findRanges', () => {
     // Only the second paragraph has a space before ATP; the first one's leading whitespace is not drawn.
     expect(texts(findRanges(root, ' atp'))).toEqual([' ATP'])
     expect(findRanges(root, 'synthase ')).toEqual([])
+    // A pasted query's no-break space is a space too.
+    expect(texts(findRanges(root, 'making\u00a0ATP'))).toEqual(['making ATP'])
+  })
+
+  it('keeps no run for whitespace between blocks', () => {
+    const root = page('<div class="doc-block">\n  <p>one</p>\n  <pre>  </pre>\n</div>')
+    expect(collectRuns(root).map((run) => run.text)).toEqual(['one'])
   })
 
   it('searches walked runs again without walking the page', () => {
