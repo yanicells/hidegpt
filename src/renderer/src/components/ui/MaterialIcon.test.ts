@@ -46,6 +46,55 @@ const isIconField = (node: ts.Node) =>
   (ts.isPropertyAccessExpression(node) && node.name.text === 'icon') ||
   (ts.isElementAccessExpression(node) && keyText(node.argumentExpression) === 'icon')
 
+const isAssignment = (kind: ts.SyntaxKind) =>
+  kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment
+
+/**
+ * Whether an expression is written to: an assignment's target, also inside a
+ * destructuring pattern and through parens, `as`, `!` or `satisfies`
+ * (`[row.icon] = [...]`, `(row.icon as T) = ...`), a for-of or for-in head, or `++`/`--`.
+ */
+function written(node: ts.Node): boolean {
+  let child = node
+  let parent = node.parent
+  while (
+    ts.isParenthesizedExpression(parent) ||
+    ts.isAsExpression(parent) ||
+    ts.isTypeAssertionExpression(parent) ||
+    ts.isNonNullExpression(parent) ||
+    ts.isSatisfiesExpression(parent) ||
+    ts.isArrayLiteralExpression(parent) ||
+    ts.isObjectLiteralExpression(parent) ||
+    ts.isSpreadElement(parent) ||
+    ts.isSpreadAssignment(parent) ||
+    (ts.isPropertyAssignment(parent) && parent.initializer === child)
+  ) {
+    child = parent
+    parent = parent.parent
+  }
+  if (ts.isBinaryExpression(parent)) return parent.left === child && isAssignment(parent.operatorToken.kind)
+  if (ts.isForOfStatement(parent) || ts.isForInStatement(parent)) return parent.initializer === child
+  return (
+    (ts.isPrefixUnaryExpression(parent) || ts.isPostfixUnaryExpression(parent)) &&
+    [ts.SyntaxKind.PlusPlusToken, ts.SyntaxKind.MinusMinusToken].includes(parent.operator)
+  )
+}
+
+/**
+ * Whether an `'icon'` string sits where it is only a key or a type: `x['icon']`,
+ * `{ ['icon']: ... }`, `{ 'icon': ... }` or the type `'icon'`. Anywhere else it may
+ * name a field reflectively (`Reflect.set(row, 'icon', ...)`, `Object.fromEntries`).
+ */
+function keyPosition(node: ts.StringLiteralLike): boolean {
+  const parent = node.parent
+  return (
+    (ts.isElementAccessExpression(parent) && parent.argumentExpression === node) ||
+    ts.isComputedPropertyName(parent) ||
+    ts.isLiteralTypeNode(parent) ||
+    ('name' in parent && parent.name === node)
+  )
+}
+
 /**
  * Splits a name expression into the string literals it can evaluate to and the
  * other expressions it reads (`a ? 'x' : b` gives ['x'] and [b]).
@@ -147,14 +196,19 @@ function isForward(read: ts.Node, file: string): boolean {
 }
 
 /**
- * Every Material Symbol some renderer sources draw, as `name@opsz`, read from the
- * source: each `<MIcon>`'s name and size, plus the names forwarded through props and
- * `icon` fields. `unresolved` lists the sites the scan can't evaluate. An `icon` field
- * may be written as a property (`icon:`, `'icon':`, `['icon']:`), an assignment
- * (`x.icon =`, `x['icon'] =`) or an `icon=` attribute; class members and accessors
- * named `icon` fail. It is a syntactic scan, so it trusts what it can't see: icon
- * values from data (`JSON.parse(...) as Item[]`) and non-literal computed keys
- * (`{ [key]: ... }`). Neither exists in the renderer today.
+ * Every Material Symbol the given sources draw, as `name@opsz`, read from the source:
+ * each `<MIcon>`'s name and size, plus the names forwarded through props and `icon`
+ * fields. The real run passes every renderer file under `src/renderer/src`; `src/shared`
+ * has no `icon` fields today, so it is not scanned. `unresolved` lists the sites the scan
+ * can't evaluate. An `icon` field may be written only as a property (`icon:`, `'icon':`,
+ * `['icon']:`), as the plain target of an assignment (`x.icon =`, `x['icon'] ??=`) or as
+ * an `icon=` attribute. Other writes it recognises are flagged: destructuring targets and
+ * their defaults, spread and rest targets, for-in and for-of heads, `++` and `--`, class
+ * members, and an `icon` binding or export. Any `'icon'` string outside a key or literal
+ * type position is flagged too, so `Reflect.set(x, 'icon', v)` and `k === 'icon'` both
+ * fail. It is a syntactic scan, so two things stay out of its sight: icon values from
+ * data (`JSON.parse(...) as Item[]`, or any object cast to a typed one) and non-literal
+ * computed keys (`const K = 'icon'; { [K]: ... }`). Neither exists in the renderer today.
  */
 function scan(sources: Array<{ file: string; text: string }>) {
   const drawn = new Set<string>()
@@ -180,6 +234,20 @@ function scan(sources: Array<{ file: string; text: string }>) {
     }
 
     const visit = (node: ts.Node) => {
+      // A written `icon` field must be the direct target of an assignment (handled below).
+      if (
+        isIconField(node) &&
+        written(node) &&
+        !(ts.isBinaryExpression(node.parent) && node.parent.left === node && !written(node.parent))
+      ) {
+        unresolved.push(`${where(node)} icon written indirectly`)
+      }
+      if (ts.isStringLiteralLike(node) && node.text === 'icon' && !keyPosition(node)) {
+        unresolved.push(`${where(node)} icon named by a string`)
+      }
+      if ((ts.isVariableDeclaration(node) || ts.isExportSpecifier(node)) && keyText(node.name) === 'icon') {
+        unresolved.push(`${where(node)} icon binding`)
+      }
       if (ts.isIdentifier(node) && HOMES.has(node.text) && !plainUse(node, file)) {
         unresolved.push(`${where(node)} ${node.text} used outside a JSX tag`)
       }
@@ -232,7 +300,7 @@ function scan(sources: Array<{ file: string; text: string }>) {
           ts.SyntaxKind.BarBarEqualsToken,
         ].includes(kind)
         if (plain) forward(node.right, 'icon')
-        else if (kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment) {
+        else if (isAssignment(kind)) {
           unresolved.push(`${where(node)} icon`)
         }
       } else if (
@@ -320,6 +388,9 @@ describe('the icon scan', () => {
     ['an element assignment', `declare const x: { icon: string }; x['icon'] ??= 'apps'`],
     ['a quoted key', `export const row = { 'icon': 'apps' }`],
     ['a computed key', `export const row = { ['icon']: 'apps' }`],
+    ['a ||= assignment', `declare const x: { icon: string }; x.icon ||= 'apps'`],
+    ['a || fallback', `declare const x: { icon: string }; export const row = { icon: x.icon || 'apps' }`],
+    ['a template literal', 'export const row = { icon: `apps` }'],
   ])('collects icon names written as %s', (_, code) => {
     expect(one('components/document/Rows.tsx', `${code}; ${READ}`)).toEqual({ drawn: ['apps@20'], unresolved: [] })
   })
@@ -364,7 +435,36 @@ describe('the icon scan', () => {
       './ToolbarTools reached other than by a named import',
     ],
     ['a forwarder looked up by name', 'document/Toolbar', `const key = 'ToolButton'`, 'ToolButton looked up by name'],
-    ['an icon shorthand', 'home/Rows', `const icon = 'apps'; export const row = { icon }`, 'icon'],
+    ['an icon shorthand', 'home/Rows', `const icon = 'apps'; export const row = { icon }`, ['icon binding', 'icon']],
+    [
+      'a local in a forwarder',
+      'document/ToolbarTools',
+      `function Decor({ label }: P) { const name = 'apps'; return <MIcon name={name} /> }`,
+      'name',
+    ],
+    ['an icon destructured into', 'home/Rows', `[row.icon] = ['videocam']`, 'icon written indirectly'],
+    [
+      'an icon object-destructured into',
+      'home/Rows',
+      `({ glyph: row.icon } = { glyph: 'videocam' })`,
+      'icon written indirectly',
+    ],
+    ['an icon as a for-of target', 'home/Rows', `for (row.icon of ['videocam']) break`, 'icon written indirectly'],
+    [
+      'an icon assigned through a cast',
+      'home/Rows',
+      `(row.icon as MaterialIconName) = 'videocam'`,
+      'icon written indirectly',
+    ],
+    ['an icon set by Reflect.set', 'home/Rows', `Reflect.set(row, 'icon', 'videocam')`, 'icon named by a string'],
+    [
+      'an icon from Object.fromEntries',
+      'home/Rows',
+      `export const row = Object.fromEntries([['icon', 'videocam']])`,
+      'icon named by a string',
+    ],
+    ['an exported icon binding', 'home/Rows', `export const icon = 'videocam'`, 'icon binding'],
+    ['an icon export specifier', 'home/Rows', `const v = 'videocam'; export { v as icon }`, 'icon binding'],
     ['an icon class field', 'home/Rows', `class Row { readonly icon = 'apps' }`, 'icon'],
     ['an icon getter', 'home/Rows', `export const row = { get icon() { return 'apps' } }`, 'icon'],
     ['a compound icon assignment', 'home/Rows', `declare const x: { icon: string }; x.icon += 's'`, 'icon'],
@@ -382,9 +482,9 @@ describe('the icon scan', () => {
     ],
     ['an icon value that is not a literal', 'home/Rows', `export const row = { icon: pick() }`, 'icon'],
     ['a size that is not a literal', 'home/Rows', `export const G = () => <MIcon name="apps" size={s} />`, 'size'],
-  ])('rejects %s', (_, dir, code, reason) => {
+  ])('rejects %s', (_, dir, code, reasons) => {
     const file = `components/${dir}.tsx`
-    expect(one(file, code).unresolved).toEqual([`${file}:1 ${reason}`])
+    expect(one(file, code).unresolved).toEqual([reasons].flat().map((reason) => `${file}:1 ${reason}`))
   })
 
   it('rejects a namespace import of MaterialIcon', () => {
@@ -397,5 +497,27 @@ describe('the icon scan', () => {
       'components/home/Glyphs.tsx:1 ../ui/MaterialIcon reached other than by a named import',
       'components/home/Glyphs.tsx:2 MIcon used outside a JSX tag',
     ])
+  })
+})
+
+describe('icon field writes', () => {
+  it.each([
+    ['array default', `[row.icon = 'apps'] = [v]`],
+    ['object default', `({ g: row.icon = 'apps' } = v)`],
+    ['non-null wrap', `(row.icon!) = 'videocam'`],
+    ['satisfies', `(row.icon satisfies string) = 'videocam'`],
+    ['array rest', `[...row.icon] = 'videocam'`],
+    ['object rest', `({ ...row.icon } = v)`],
+    ['for-in', `for (row.icon in v) break`],
+    ['postfix ++', `row.icon++`],
+    ['prefix --', `--row.icon`],
+  ])('rejects %s', (_, code) => {
+    expect(scan([{ file: 'components/home/Rows.tsx', text: code }]).unresolved).toEqual([
+      'components/home/Rows.tsx:1 icon written indirectly',
+    ])
+  })
+  it('reads an icon on the right of an assignment or in a comparison without flagging it', () => {
+    const code = `declare let label: string; declare const row: { icon: 'apps' }; label = row.icon; export const same = row.icon === 'apps'; export const R = () => <MIcon name={row.icon} />; export const o = { icon: 'apps' }`
+    expect(scan([{ file: 'components/home/Rows.tsx', text: code }])).toEqual({ drawn: ['apps@20'], unresolved: [] })
   })
 })
