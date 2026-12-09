@@ -246,7 +246,7 @@ a{display:inline-block;height:36px;line-height:36px;padding:0 24px;border:1px so
 a:hover{background:rgba(11,87,208,.08)}
 </style></head><body>
 <div class="drag"></div>
-<h1>Docs couldn't load this document.</h1>
+<h1>Docs couldn’t load this document.</h1>
 <a href="${escapeHtml(appUrl)}">Try again</a>
 </body></html>`
   return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`
