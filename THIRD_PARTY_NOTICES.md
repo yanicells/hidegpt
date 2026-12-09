@@ -115,6 +115,9 @@ Adapted from T3 Code commits 8a14762c and 5c6f2f12; each item says which.
     `apps/desktop/src/window/DesktopApplicationMenu.test.ts`.
   - `src/renderer/src/components/layout/RenderErrorBoundary.tsx` (commit
     5c6f2f12): from `apps/web/src/components/RenderErrorBoundary.tsx`.
+  - `src/renderer/src/fontMenu.ts` (commit 5c6f2f12): bundled faces added
+    through `.woff2?url` imports, `new FontFace` and `document.fonts.add`, from
+    `apps/web/src/terminal/ghostty/surface.ts`.
   - `src/main/ProviderSessionManager.ts` and `src/opencode/OpenCodeAdapter.ts`:
     handling a defect in a long-lived fiber with `Effect.catchCause` and
     re-interrupting on interruption, from
@@ -285,7 +288,7 @@ The full license text is in `src/renderer/src/components/ui/symbols.LICENSE.txt`
 
 Google Sans Flex (`@fontsource-variable/google-sans-flex`) and Roboto
 (`@fontsource/roboto`) are installed as npm packages and bundled at build time.
-So are the unmodified faces the font menu previews (`src/renderer/src/fonts.ts`):
+So are the unmodified faces the font menu previews (`src/renderer/src/fontMenu.ts`):
 Amatic SC, Caladea, Carlito, Caveat, Comfortaa, EB Garamond, Lexend, Lobster,
 Lora, Merriweather, Montserrat, Nunito, Open Sans, Oswald, Pacifico, Playfair
 Display, Roboto Mono and Spectral. Each package ships its license as `LICENSE`.
