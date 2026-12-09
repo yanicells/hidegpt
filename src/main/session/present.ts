@@ -123,6 +123,11 @@ export const DEFECT_SENTENCE = 'Something went wrong. Docs saved a report.'
 export const GENERIC_SENTENCE = 'Something went wrong. Try again.'
 /** A command that needs a connection that is still coming up. */
 const NOT_READY = 'Docs is still connecting. Try again in a moment.'
+/** Connecting failed, and the provider gave no reason Docs can word. */
+const CONNECT_FAILED = 'Docs couldn’t connect. Try again.'
+
+/** What Docs was doing when it failed: running a command, or connecting the library. */
+export type During = 'request' | 'connect'
 
 /**
  * Every expected error, by tag, in Docs' words. The provider's text
@@ -131,12 +136,15 @@ const NOT_READY = 'Docs is still connecting. Try again in a moment.'
  * commit 5c6f2f12 makes the same cut. Copyright (c) 2026 T3 Tools Inc. MIT
  * License; see THIRD_PARTY_NOTICES.md.
  */
-const ERRORS: { readonly [Tag in ExpectedError['_tag']]: (error: Extract<ExpectedError, { _tag: Tag }>) => string } = {
+const ERRORS: {
+  readonly [Tag in ExpectedError['_tag']]: (error: Extract<ExpectedError, { _tag: Tag }>, during: During) => string
+} = {
   ProviderTimeoutError: () => 'Docs is taking longer than usual. Try again, or use Tools → Refresh.',
   ProcessExitedError: () => FAILURES.transport_error,
   BinaryMissingError: () => 'This account isn’t set up on this computer yet.',
   NotLoggedInError: () => FAILURES.auth,
-  ProviderRequestError: (error) => (error.reason ? REJECTIONS[error.reason] : FAILURES.provider_error),
+  ProviderRequestError: (error, during) =>
+    error.reason ? REJECTIONS[error.reason] : during === 'connect' ? CONNECT_FAILED : FAILURES.provider_error,
   // The library's own banner sentence when it failed (worded here), so both banners read alike.
   ProviderNotReadyError: (error) => (error.detail ? splitReport(error.detail).sentence : NOT_READY),
   ProviderDefectError: () => 'Something went wrong. Docs saved a report and is reconnecting.',
@@ -144,12 +152,12 @@ const ERRORS: { readonly [Tag in ExpectedError['_tag']]: (error: Extract<Expecte
 }
 
 /** The page's sentence for an expected error. Its `message` is for the log. */
-export const presentError = <E extends ExpectedError>(error: E): string =>
-  (ERRORS[error._tag] as (error: E) => string)(error)
+export const presentError = <E extends ExpectedError>(error: E, during: During = 'request'): string =>
+  (ERRORS[error._tag] as (error: E, during: During) => string)(error, during)
 
 /** A failed command or connection as the banner shows it: the sentence, then its report id. */
-export function presentReport(report: FailureReport): string {
-  if (report.error) return withReport(presentError(report.error), report.reportId)
+export function presentReport(report: FailureReport, during: During = 'request'): string {
+  if (report.error) return withReport(presentError(report.error, during), report.reportId)
   return report.reportId ? withReport(DEFECT_SENTENCE, report.reportId) : GENERIC_SENTENCE
 }
 

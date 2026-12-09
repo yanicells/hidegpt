@@ -183,7 +183,13 @@ describe('presentError', () => {
   })
 
   it('words the connect failures by class, as the stealth audit’s table has them', () => {
-    expect(ProviderId.literals.map((provider) => errorsOf(provider).slice(0, 4).map(presentError))).toEqual(
+    expect(
+      ProviderId.literals.map((provider) =>
+        errorsOf(provider)
+          .slice(0, 4)
+          .map((error) => presentError(error)),
+      ),
+    ).toEqual(
       ProviderId.literals.map(() => [
         'Docs is taking longer than usual. Try again, or use Tools → Refresh.',
         'Docs lost its connection and is reconnecting.',
@@ -194,6 +200,16 @@ describe('presentError', () => {
     expect(presentError(new ProviderRequestError({ provider: 'codex', operation: 'x', detail: 'Codex said no' }))).toBe(
       'Docs couldn’t finish. Try again.',
     )
+    // A provider refusal with no reason reads by what Docs was doing.
+    const refused = new ProviderRequestError({
+      provider: 'opencode',
+      operation: 'initialize',
+      detail: 'OpenCode said no',
+    })
+    expect([presentError(refused), presentError(refused, 'connect')]).toEqual([
+      'Docs couldn’t finish. Try again.',
+      'Docs couldn’t connect. Try again.',
+    ])
     // STL-2's "Open elsewhere" row: Codex's writer conflict.
     expect(
       presentError(

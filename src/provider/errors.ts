@@ -125,7 +125,8 @@ export class ProviderRequestError extends Schema.TaggedError<ProviderRequestErro
 
 /**
  * A command needs a connection that is not up (still connecting, or failed).
- * `detail` is the library's banner text, already in Docs' words, when it failed.
+ * `detail`, when it failed, is why, as `present.ts` worded it from the
+ * library's `connectFailure` (never an adapter's text).
  */
 export class ProviderNotReadyError extends Schema.TaggedError<ProviderNotReadyError>()('ProviderNotReadyError', {
   provider: ProviderId,

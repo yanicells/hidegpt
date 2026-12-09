@@ -1,6 +1,7 @@
 import { CAPABILITIES, HOME, NO_BLOCKS } from '../../shared/model'
 import { accountAddress } from '../../shared/labels'
 import type { AccountSummary, DocSummary, ProviderId, Route, Skill, Snapshot } from '../../shared/model'
+import type { FailureReport } from '../../provider/DefectReport'
 import type { Item, ThreadEvent, TurnId } from '../../provider/events'
 import { EMPTY_CATALOG, type Catalog, type OpenedThread, type TurnSettings } from '../../provider/ProviderAdapter'
 import { appendDelta, clearRetrying, expireRequests, isOpenRequest, openRequests, upsertItem } from './items'
@@ -50,6 +51,11 @@ export type Library = {
   readonly id: ProviderId
   readonly status: Snapshot['status']
   readonly error: string | null
+  /**
+   * Why connecting failed, while `status` is 'error'. A command that waits on the library reads
+   * this, never `error`, which an adapter's notice can also set.
+   */
+  readonly connectFailure: FailureReport | null
   readonly loginUrl: string | null
   readonly catalog: Catalog
   readonly docs: ReadonlyArray<DocSummary>
@@ -76,6 +82,7 @@ const library = (id: ProviderId, cwd: string): Library => ({
   id,
   status: 'connecting',
   error: null,
+  connectFailure: null,
   loginUrl: null,
   catalog: EMPTY_CATALOG,
   docs: [],

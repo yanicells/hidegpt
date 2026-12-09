@@ -15,7 +15,7 @@ import { makeFakeClaude } from '../claude/FakeClaude'
 import * as CodexAdapter from '../codex/CodexAdapter'
 import { agentItem, makeFakeCodex, rpcFailure, stubTurn, userItem, type FakeCodexOptions } from '../codex/FakeCodex'
 import { describeFailure } from '../provider/DefectReport'
-import { ProviderTimeoutError } from '../provider/errors'
+import { ProviderRequestError, ProviderTimeoutError } from '../provider/errors'
 import { fromLegacy, type LegacyProviderAdapter } from '../provider/legacyEvents'
 import type { Snapshot } from '../shared/model'
 import { layerAdapters, layerLoaders } from './ProviderRegistry'
@@ -363,6 +363,30 @@ describe('ProviderSessionManager', () => {
       const { error } = yield* until(manager, (snapshot) => snapshot.error !== null)
       expect(error).toMatch(/^Docs couldn’t finish\. Try again\. \(Report [0-9a-f]{8}\)$/)
       expect(error).not.toContain('ZZPROV')
+    }),
+  )
+
+  it.effect('a library that cannot connect says so, and a command waiting on it reads the same sentence', () =>
+    Effect.gen(function* () {
+      const codex = CodexAdapter.make(makeFakeCodex().connect)
+      const refusing: LegacyProviderAdapter = {
+        ...codex,
+        openSession: Effect.fail(
+          new ProviderRequestError({ provider: 'codex', operation: 'initialize', detail: 'ZZPROV refused' }),
+        ),
+      }
+      const manager = yield* Manager.make({ defaultCwd: () => '/tmp/docs', openExternal: () => Effect.void }).pipe(
+        Effect.provide(layerAdapters({ codex: fromLegacy(refusing) })),
+      )
+      yield* manager.start('codex')
+      const { error } = yield* until(manager, (snapshot) => snapshot.status === 'error')
+      expect(error).toMatch(/^Docs couldn’t connect\. Try again\. \(Report [0-9a-f]{8}\)$/)
+      // An adapter's notice on the banner never becomes the command's sentence.
+      yield* manager.notify('ZZPROV notice')
+      const exit = yield* Effect.exit(manager.dispatch({ op: 'openThread', threadId: 'thr_1' }))
+      if (Exit.isSuccess(exit)) return expect.fail('opening a document on a library that cannot connect succeeded')
+      const banner = presentReport(yield* describeFailure(exit.cause))
+      expect(banner).toMatch(/^Docs couldn’t connect\. Try again\. \(Report [0-9a-f]{8}\)$/)
     }),
   )
 

@@ -135,7 +135,7 @@ export const make = (options: ManagerOptions) =>
     /** A dead or wedged connection: logged under a report id, and the library shows it reconnecting. */
     const connectionLost = (id: ProviderId, error: ProviderError) =>
       Effect.flatMap(reportError('Connection lost', error), (reportId) =>
-        update((current) => S.connectionLost(current, id, withReport(presentError(error), reportId))),
+        update((current) => S.connectionLost(current, id, withReport(presentError(error, 'connect'), reportId))),
       )
     const active = Effect.map(read, (current) => current.active)
     const now = Clock.currentTimeMillis
@@ -154,8 +154,10 @@ export const make = (options: ManagerOptions) =>
         )
         const session = sessions.get(id)
         if (Option.isSome(lib) && lib.value.status === 'ready' && session) return session
+        // A library that failed to connect: its banner's sentence, so both read alike.
+        const failure = Option.isSome(lib) ? lib.value.connectFailure : null
         return yield* Effect.fail(
-          new ProviderNotReadyError({ provider: id, detail: Option.isSome(lib) ? lib.value.error : null }),
+          new ProviderNotReadyError({ provider: id, detail: failure ? presentReport(failure, 'connect') : null }),
         )
       })
 
@@ -241,18 +243,19 @@ export const make = (options: ManagerOptions) =>
         Effect.catchCause((cause) => {
           if (Cause.hasInterrupts(cause)) return Effect.interrupt
           return describeFailure(cause).pipe(
-            Effect.map(presentReport),
             // One update, so no snapshot shows the library reconnecting first.
-            Effect.flatMap((error) =>
-              update((current) =>
+            Effect.flatMap((report) => {
+              const error = presentReport(report, 'connect')
+              return update((current) =>
                 S.updateLibrary(S.connectionLost(current, id, error), id, (lib) => ({
                   ...lib,
                   status: 'error',
                   error,
+                  connectFailure: report,
                   opening: null,
                 })),
-              ),
-            ),
+              )
+            }),
           )
         }),
         Effect.annotateLogs({ provider: id }),
