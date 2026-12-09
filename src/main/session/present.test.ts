@@ -277,31 +277,45 @@ describe('presentReport', () => {
 })
 
 /**
- * Every string literal in present.ts that a person could read: a space, or a capital first
- * letter, as `scripts/stealth-scan.ts` reads the built bundle. Module paths and kind
- * literals (`'mcp_tool'`) are code, not wording.
+ * Every string literal in present.ts except discriminants: a literal the compiler
+ * checks against a kind union (a `case` label, either side of `===`/`!==`, the
+ * value of a `kind` property, a literal type) names a kind, not words for the
+ * page. Module paths are skipped too. Single words are kept, so a one-word
+ * label ("Agent") is checked like a sentence.
  */
-function proseLiterals(source: string): string[] {
+function pageLiterals(source: string): string[] {
   const file = ts.createSourceFile('present.ts', source, ts.ScriptTarget.Latest, true)
   const found: string[] = []
+  const comparison = new Set([ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken])
+  const isDiscriminant = (node: ts.Node): boolean => {
+    const parent = node.parent
+    return (
+      ts.isCaseClause(parent) ||
+      ts.isLiteralTypeNode(parent) ||
+      (ts.isBinaryExpression(parent) && comparison.has(parent.operatorToken.kind)) ||
+      (ts.isPropertyAssignment(parent) && parent.initializer === node && parent.name.getText() === 'kind')
+    )
+  }
   const visit = (node: ts.Node): void => {
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node) || ts.isImportTypeNode(node)) return
-    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) found.push(node.text)
+    if ((ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) && !isDiscriminant(node))
+      found.push(node.text)
     else if (ts.isTemplateExpression(node))
       found.push(node.head.text, ...node.templateSpans.map((span) => span.literal.text))
     ts.forEachChild(node, visit)
   }
   visit(file)
-  return found.filter((text) => /\s/.test(text.trim()) || /^[A-Z]/.test(text))
+  return found
 }
 
 describe('present.ts source', () => {
-  it('holds no banned word in any wording, and no vendor name anywhere', () => {
+  it('holds no banned word in any literal but a kind, and no vendor name anywhere', () => {
     const source = readFileSync(new URL('./present.ts', import.meta.url), 'utf8')
-    const literals = proseLiterals(source)
-    // The scan finds the tables: STL-2's failure rows and the rejections are in it.
+    const literals = pageLiterals(source)
+    // The scan finds the tables (STL-2's failure rows, the rejections) and single words (the suggestion verbs).
     expect(literals).toContain('This account isn’t set up on this computer yet.')
     expect(literals).toContain('Docs couldn’t read an attached file.')
+    expect(literals).toContain('replace')
     for (const literal of literals) expect(stealthViolations(literal), literal).toEqual([])
     const vendor = new RegExp(`\\b(?:${VENDOR_WORDS.join('|')})\\b`, 'i')
     const code = source.replace(/^import .*$/gm, '')
