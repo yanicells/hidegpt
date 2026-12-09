@@ -5,7 +5,8 @@
 import { describe, expect, it } from 'vitest'
 
 import { adopt, applyThreadEvent, initialState, showThread, toSnapshot, updateLibrary } from '../main/session/state'
-import type { Block, DocSummary, SnapshotPatch } from './contracts'
+import type { Item } from '../provider/events'
+import type { DocSummary, SnapshotPatch } from './contracts'
 import { diffSnapshot } from './snapshot-patch'
 
 const TURNS = 300
@@ -24,10 +25,15 @@ const encodedBytes = (value: unknown): number => Buffer.byteLength(JSON.stringif
  * last answer streaming, built through the same functions the session manager calls.
  */
 function longDocumentState() {
-  const blocks: Block[] = []
+  const items: Item[] = []
   for (let turn = 0; turn < TURNS; turn += 1) {
-    blocks.push({ kind: 'user', id: `u${turn}`, text: `Question ${turn}: explain the main idea in more detail` })
-    blocks.push({ kind: 'agent', id: `a${turn}`, text: `Answer ${turn}. ${'lorem ipsum '.repeat(ANSWER_CHARS / 12)}` })
+    items.push({ kind: 'user', id: `u${turn}`, text: `Question ${turn}: explain the main idea in more detail` })
+    items.push({
+      kind: 'assistant',
+      id: `a${turn}`,
+      text: `Answer ${turn}. ${'lorem ipsum '.repeat(ANSWER_CHARS / 12)}`,
+      phase: 'final',
+    })
   }
   const docs: DocSummary[] = Array.from({ length: DOCS }, (_, index) => ({
     id: `doc-${index}`,
@@ -49,7 +55,14 @@ function longDocumentState() {
   const opened = adopt(
     listed,
     'codex',
-    { threadId: 'doc-0', title: 'A long document', blocks, olderCursor: null, cwd: '/projects/notes', streaming: true },
+    {
+      threadId: 'doc-0',
+      title: 'A long document',
+      items,
+      olderCursor: null,
+      cwd: '/projects/notes',
+      activeTurnId: 'turn-1',
+    },
     0,
   )
   return showThread(opened, 'codex', 'doc-0')
@@ -62,7 +75,7 @@ describe('snapshot patch wire budget', () => {
     const streamed = applyThreadEvent(
       state,
       'codex',
-      { type: 'text', threadId: 'doc-0', blockId: `a${TURNS - 1}`, delta: FRAME_TEXT },
+      { type: 'item.delta', threadId: 'doc-0', itemId: `a${TURNS - 1}`, delta: FRAME_TEXT },
       1,
     )
     const after = toSnapshot(streamed)

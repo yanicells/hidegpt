@@ -27,7 +27,7 @@ The bench, its phases and what each metric means are in
 
 `src/shared/snapshot-patch.budget.test.ts` builds main's session state with a 300-turn
 document open over a 500-document library, through the same functions the session
-manager calls, streams one frame of text onto the last answer as a provider `text` event,
+manager calls, streams one frame of text onto the last answer as a provider `item.delta` event,
 and checks that the patch main sends for it is under 1 KB as JSON. It needs no app. It
 fails if a streamed frame ever resends the whole answer, the library, or blocks that did
 not change (for example, if appending text copied every block).
