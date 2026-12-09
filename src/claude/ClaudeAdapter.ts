@@ -169,6 +169,8 @@ type Live = {
   turn: TurnId | null
   /** The uuid of that turn's prompt, which its result echoes; null for a turn Claude Code started. */
   prompt: string | null
+  /** Claude Code has begun answering that turn, so it has the prompt and a Stop can interrupt it. */
+  answering: boolean
   /** Background tasks (subagents, shells) still running, with the turn that started each. */
   readonly tasks: Map<string, TurnId | null>
   settled: boolean
@@ -486,9 +488,12 @@ export function make(
           if (message.type === 'assistant') infoOf(threadId).saved = true
           // Claude Code answering with no turn open started one itself (a background task woke it):
           // the page shows it running, with Stop (PAR-B item 2).
-          if (live.turn === null && startsAnswer(message)) {
-            live.turn = yield* tracker.adopt(threadId, null)
-            live.prompt = null
+          if (startsAnswer(message)) {
+            if (live.turn === null) {
+              live.turn = yield* tracker.adopt(threadId, null)
+              live.prompt = null
+            }
+            live.answering = true
           }
           for (const emission of readMessage(live.state, message)) {
             const turnId = tracker.current(threadId)
@@ -560,6 +565,7 @@ export function make(
             effort,
             turn: null,
             prompt: null,
+            answering: false,
             tasks: new Map(),
             settled: false,
             stderr: undefined,
@@ -648,6 +654,7 @@ export function make(
           if (!queued) return yield* Effect.fail(rejected('send', 'session_ended'))
           live.turn = turnId
           live.prompt = uuid
+          live.answering = false
           return uuid
         })
 
@@ -655,18 +662,27 @@ export function make(
        * Stops the turn Claude Code is answering, and the background tasks that turn started, which
        * an interrupt leaves running (T3-C:8430-8445). Claude Code that does not take the Stop is
        * closed, which ends the turn.
+       *
+       * Before Claude Code begins answering it may not have read the prompt yet, and the interrupt
+       * then does nothing while the whole answer runs (T3 adding-a-provider.md, "Stop sent before
+       * the turn started"). The process is then closed after it, as T3 does (T3-C:12375-12383), so
+       * the prompt is never answered and the next send resumes the transcript. A Stop during the
+       * answer keeps the process, and the background tasks earlier turns started.
        */
       const stopTurn = (threadId: string, turnId: TurnId) =>
         Effect.gen(function* () {
           const live = lives.get(threadId)
           if (!live || live.turn !== turnId) return
           stopped.add(turnId)
+          const early = !live.answering
           for (const [taskId, owner] of live.tasks) {
             if (owner === turnId) yield* fork(request('stopTask', () => live.query.stopTask(taskId), 15))
           }
+          const interrupted = { status: 'interrupted', failure: null } as const
           yield* request('interrupt', () => live.query.interrupt(), 10).pipe(
-            Effect.catch(() => settle(live, { status: 'interrupted', failure: null })),
+            Effect.catch(() => settle(live, interrupted)),
           )
+          if (early) yield* settle(live, interrupted)
         })
 
       const pageOf = (items: ReadonlyArray<Item>, end: number) => {

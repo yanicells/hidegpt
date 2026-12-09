@@ -28,6 +28,7 @@ import {
   stubSession,
   transcriptAgent,
   transcriptUser,
+  type FakeClaude,
   type FakeClaudeOptions,
 } from './FakeClaude'
 
@@ -63,6 +64,14 @@ const send = (session: ProviderSession, threadId: string, text: string, turnId: 
     session.send(threadId, turnId, { text, images: [], skill: null, clientId: session.messageId() }, SETTINGS),
     turnId,
   )
+
+/** Claude Code begins answering query `index`'s turn, so a Stop can interrupt it. */
+const answering = (fake: FakeClaude, events: ReadonlyArray<AdapterEvent>, index = 0) =>
+  Effect.gen(function* () {
+    const before = upserted(events).length
+    fake.queries[index]?.push(assistantFrame(`msg_${randomUUID().slice(0, 8)}`, [{ type: 'text', text: 'Partial' }]))
+    yield* until(() => upserted(events).length > before)
+  })
 
 type Ended = Extract<ThreadEvent, { type: 'turn.ended' }>
 const ended = (events: ReadonlyArray<AdapterEvent>) =>
@@ -358,13 +367,14 @@ describe('ClaudeAdapter', () => {
       const { fake, session, events } = yield* open({ reply: null })
       const turnId = yield* send(session, DOC, 'Long answer')
       yield* until(() => fake.queries[0]?.prompts.length === 1)
-      fake.queries[0]?.push(assistantFrame('msg_x', [{ type: 'text', text: 'Partial' }]))
+      yield* answering(fake, events)
       yield* session.interrupt(DOC, turnId)
       fake.queries[0]?.push(
         resultFrame({ subtype: 'error_during_execution', is_error: true, errors: ['Request was aborted.'] }),
       )
       yield* until(() => ended(events).length === 1)
       expect(fake.queries[0]?.calls).toContain('interrupt')
+      expect(fake.queries[0]?.closed).toBe(false)
       expect(ended(events)).toEqual([
         { type: 'turn.ended', threadId: DOC, turnId, status: 'interrupted', failure: null },
       ])
@@ -376,6 +386,7 @@ describe('ClaudeAdapter', () => {
       const { fake, session, events } = yield* open({ reply: null })
       const turnId = yield* send(session, DOC, 'Long answer')
       yield* until(() => fake.queries[0]?.prompts.length === 1)
+      yield* answering(fake, events)
       yield* session.interrupt(DOC, turnId)
       fake.queries[0]?.push(resultFrame({ subtype: 'error_during_execution', is_error: true, errors: ['boom'] }))
       yield* until(() => ended(events).length === 1)
@@ -407,10 +418,29 @@ describe('ClaudeAdapter', () => {
       const second = yield* send(session, DOC, 'Another job')
       yield* until(() => fake.queries[0]?.prompts.length === 2)
       fake.queries[0]?.push(task('task_new'))
-      yield* Effect.repeat(tick, { times: 5 })
+      yield* answering(fake, events)
       yield* session.interrupt(DOC, second)
       yield* until(() => fake.queries[0]?.calls.includes('stopTask:task_new') ?? false)
       expect(fake.queries[0]?.calls.filter((call) => call.startsWith('stopTask'))).toEqual(['stopTask:task_new'])
+    }),
+  )
+
+  it.effect('closes Claude Code on a Stop before it begins answering, so the prompt is never answered', () =>
+    Effect.gen(function* () {
+      // This fake's interrupt does nothing before an answer runs, as Claude Code's does before it reads the prompt.
+      const { fake, session, events } = yield* open({ reply: (text) => `Echo ${text}` })
+      const turnId = yield* send(session, DOC, 'Long answer')
+      yield* session.interrupt(DOC, turnId)
+      yield* Effect.repeat(tick, { times: 10 })
+      expect(fake.queries[0]?.closed).toBe(true)
+      expect(upserted(events).filter((item) => item.kind === 'assistant')).toEqual([])
+      expect(ended(events)).toEqual([
+        { type: 'turn.ended', threadId: DOC, turnId, status: 'interrupted', failure: null },
+      ])
+
+      yield* send(session, DOC, 'Again')
+      yield* until(() => fake.queries[1]?.prompts.length === 1)
+      expect(fake.queries[1]?.options).toMatchObject({ resume: DOC })
     }),
   )
 
@@ -419,6 +449,7 @@ describe('ClaudeAdapter', () => {
       const { fake, session, events } = yield* open({ reply: null, hangInterrupt: true })
       const turnId = yield* send(session, DOC, 'Long answer')
       yield* until(() => fake.queries[0]?.prompts.length === 1)
+      yield* answering(fake, events)
       const stopping = yield* session.interrupt(DOC, turnId).pipe(Effect.forkScoped)
       yield* tick
       yield* TestClock.adjust('11 seconds')
@@ -435,6 +466,7 @@ describe('ClaudeAdapter', () => {
       const { fake, session, events } = yield* open({ reply: null })
       const turnId = yield* send(session, DOC, 'Long answer')
       yield* until(() => fake.queries[0]?.prompts.length === 1)
+      yield* answering(fake, events)
       yield* session.interrupt(DOC, turnId)
       expect(ended(events)).toEqual([])
 
