@@ -29,20 +29,31 @@ import { approval, library, stop, turn } from './replayScenarios'
 
 const fixture = (name: string) => new URL(`./fixtures/${name}.ndjson`, import.meta.url).pathname
 
+type InitializeFrame = { params: { clientInfo: Record<string, unknown>; capabilities: Record<string, unknown> } }
+
+/** The recorded `initialize` frames of a transcript. */
+const initializeFrames = (transcript: ReplayTranscript) =>
+  transcript.entries.flatMap((entry) =>
+    entry.type === 'expect_outbound' && entry.label === 'initialize' ? [entry.frame as InitializeFrame] : [],
+  )
+
+/** Today's capabilities as they were before the notification opt-outs, which the recordings predate. */
+const { optOutNotificationMethods, ...capabilitiesBeforeOptOut } = CodexAdapter.CLIENT_CAPABILITIES
+
 /**
- * A recording's `initialize` carries the app version and capabilities it was recorded at. Swap in
- * today's so a version bump or a new opt-out doesn't fail every replay; the client name is still
- * compared as recorded.
+ * A recording's `initialize` carries the app version it was recorded at, and predates the
+ * notification opt-outs. Swap in today's version and add the opt-outs, so neither fails every
+ * replay; the client name and every other capability are still compared as recorded.
  */
 const atCurrentVersion = (transcript: ReplayTranscript): ReplayTranscript => ({
   ...transcript,
   entries: transcript.entries.map((entry) => {
     if (entry.type !== 'expect_outbound' || entry.label !== 'initialize') return entry
-    const frame = entry.frame as { params: { clientInfo: Record<string, unknown> } }
+    const frame = entry.frame as InitializeFrame
     const params = {
       ...frame.params,
       clientInfo: { ...frame.params.clientInfo, version },
-      capabilities: CodexAdapter.CLIENT_CAPABILITIES,
+      capabilities: { ...frame.params.capabilities, optOutNotificationMethods },
     }
     return { ...entry, frame: { ...frame, params } }
   }),
@@ -193,6 +204,15 @@ describe('CodexAdapter replay', () => {
       expect(entries.at(-1)).toMatchObject({ type: 'emit_inbound', label: 'thread/start' })
     }),
   )
+
+  // The loader adds only the opt-outs, so any other capability change (experimentalApi) fails here.
+  it('every recording asks for the capabilities Docs asks for today, before the opt-outs', () => {
+    const recorded = readdirSync(new URL('./fixtures/', import.meta.url))
+      .filter((file) => file.endsWith('.ndjson'))
+      .flatMap((file) => initializeFrames(readTranscript(fixture(file.slice(0, -'.ndjson'.length)))))
+    expect(recorded.length).toBeGreaterThan(0)
+    for (const frame of recorded) expect(frame.params.capabilities).toEqual(capabilitiesBeforeOptOut)
+  })
 
   // Like T3's ProviderReplayFixtures: a recorded fixture that no test replays would pass unseen.
   it('replays every fixture in the folder', () => {
