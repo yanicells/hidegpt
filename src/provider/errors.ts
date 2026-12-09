@@ -27,6 +27,7 @@ export const Rejection = Schema.Literals([
   'sign_in_elsewhere',
   'tools_in_terminal',
   'attachment_unreadable',
+  'attachment_unsupported',
   'request_gone',
   'answer_refused',
   'no_model',
@@ -54,6 +55,7 @@ const WENT_WRONG: Record<Rejection, boolean> = {
   sign_in_elsewhere: false,
   tools_in_terminal: false,
   attachment_unreadable: true,
+  attachment_unsupported: false,
   // Not a disagreement: the turn can end while main's reply is on its way (TurnController.resolveApproval).
   request_gone: false,
   answer_refused: true,

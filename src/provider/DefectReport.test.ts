@@ -100,6 +100,7 @@ describe('describeFailure', () => {
       'needs_git_folder',
       'sign_in_elsewhere',
       'tools_in_terminal',
+      'attachment_unsupported',
       'request_gone',
       'no_model',
       'open_elsewhere',
