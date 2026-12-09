@@ -220,8 +220,8 @@ paper, ruler, Markdown, and Electron window styles remain in the area stylesheet
 [T3 Code](https://github.com/pingdotgg/t3code) is a major inspiration for
 HideGPT's architecture and the source of reused code. The Effect client for
 `codex app-server` in `src/vendor/effect-codex-app-server/` is vendored from
-T3 Code, and the provider adapters, session manager, process supervision, and
-replay tests follow its patterns, as do smaller pieces of the OpenCode and Claude
+T3 Code, and the provider adapters, the shared turn tracker and send/Stop gate,
+session manager, process supervision, and replay tests follow its patterns, as do smaller pieces of the OpenCode and Claude
 adapters (each marked in place). In the window, the cached Markdown renderer and
 streaming block splitter come from T3 Code's web app, the store's selectors
 follow its thread-detail state, and the font menu adds its faces the way T3's

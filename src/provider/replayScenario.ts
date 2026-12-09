@@ -3,18 +3,14 @@ import type * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 
 import type { ProviderError } from './errors'
-import type {
-  LegacyAdapterEvent as AdapterEvent,
-  LegacyOpenedThread as OpenedThread,
-  LegacyProviderSession as ProviderSession,
-} from './legacyEvents'
-import type { TurnSettings } from './ProviderAdapter'
+import type { AdapterEvent, OpenedThread, ProviderSession, TurnSettings } from './ProviderAdapter'
 
 /**
  * A replay scenario is written once and run twice: by a recorder against the
  * real CLI (scripts/record-*-replay.ts) and by a replay test against the
  * recording. The turn, stop and approval builders here are shared by both
- * providers; each provider's `replayScenarios.ts` lists its own.
+ * providers; each provider's `replayScenarios.ts` lists its own. A provider still on the
+ * legacy events runs them through `fromLegacy`.
  */
 
 /** Why a scenario stopped on its own: a wait ran out, or the model did not do what it needs. */
@@ -42,7 +38,7 @@ export type ReplayScenario<A> = {
   readonly run: (context: ScenarioContext) => Effect.Effect<A, ScenarioError>
 }
 
-type TurnEnded = Extract<AdapterEvent, { type: 'turnEnded' }>
+type TurnEnded = Extract<AdapterEvent, { type: 'turn.ended' }>
 
 /** What a turn scenario leaves: every turn's end, in order, and the document read back. */
 export type TurnResult = {
@@ -67,19 +63,21 @@ const runTurn = (
   threadId: string,
   text: string,
   index: number,
-  during: (since: number) => Effect.Effect<void, ScenarioError> = () => Effect.void,
+  during: (since: number, turnId: string) => Effect.Effect<void, ScenarioError> = () => Effect.void,
 ) =>
   Effect.gen(function* () {
     const turnEnded = () =>
-      context.events.filter((event): event is TurnEnded => event.type === 'turnEnded' && event.threadId === threadId)
+      context.events.filter((event): event is TurnEnded => event.type === 'turn.ended' && event.threadId === threadId)
     const before = turnEnded().length
     const since = context.events.length
+    const turnId = `replay-turn-${index + 1}`
     yield* context.session.send(
       threadId,
+      turnId,
       { text, images: [], skill: null, clientId: `local-replay-${index + 1}` },
       SETTINGS,
     )
-    yield* during(since)
+    yield* during(since, turnId)
     yield* waitFor(context, `turn ${index + 1} to end`, () => turnEnded().length > before)
     return turnEnded()[before]!
   })
@@ -118,12 +116,12 @@ export const stopScenario = (prompt: string): ReplayScenario<TurnResult> => ({
   prompts: [prompt],
   run: (context) =>
     onNewDocument(context, (threadId) =>
-      runTurn(context, threadId, prompt, 0, (since) =>
+      runTurn(context, threadId, prompt, 0, (since, turnId) =>
         Effect.gen(function* () {
           const started = () =>
-            context.events.slice(since).some((event) => event.type === 'text' && ofThread(threadId)(event))
+            context.events.slice(since).some((event) => event.type === 'item.delta' && ofThread(threadId)(event))
           yield* waitFor(context, 'the answer to start', started)
-          yield* context.session.interrupt(threadId)
+          yield* context.session.interrupt(threadId, turnId)
         }),
       ).pipe(Effect.map((ended) => [ended])),
     ),
@@ -156,11 +154,14 @@ export const approvalScenario = (
               const accept = decisions[index]!
               const answered = new Set<string>()
               const fresh = () => context.events.slice(since).filter(ofThread(threadId))
-              const ended = () => fresh().some((event) => event.type === 'turnEnded')
+              const ended = () => fresh().some((event) => event.type === 'turn.ended')
               const unanswered = () =>
                 fresh().flatMap((event) =>
-                  event.type === 'block' && event.block.kind === 'approval' && !answered.has(event.block.id)
-                    ? [event.block]
+                  event.type === 'item.upserted' &&
+                  event.item.kind === 'request' &&
+                  event.item.status === 'pending' &&
+                  !answered.has(event.item.id)
+                    ? [event.item]
                     : [],
                 )[0]
               // Answer each request as it comes, until the turn ends.

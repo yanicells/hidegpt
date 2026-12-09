@@ -7,6 +7,7 @@ import * as Option from 'effect/Option'
 import * as Queue from 'effect/Queue'
 import * as References from 'effect/References'
 
+import { OPT_OUT_NOTIFICATIONS } from '../../../codex/CodexAdapter'
 import * as CodexRpc from '../_generated/meta.gen.ts'
 import { UPSTREAM_METHODS } from '../_generated/upstream.gen.ts'
 import { makeInMemoryStdio } from '../_internal/stdio.ts'
@@ -35,6 +36,8 @@ const sources = [
 const NAMED_ONLY: Readonly<Record<string, ReadonlyArray<string>>> = {
   // The replay harness normalizes a recorded fork request like start and resume; Docs never forks.
   'vendor/effect-codex-app-server/replay.ts': ['thread/fork'],
+  // Named in `initialize` so Codex never sends them.
+  'codex/CodexAdapter.ts': OPT_OUT_NOTIFICATIONS,
 }
 
 /** Every string literal in `source`: quoted, or a template with no `${}`. */

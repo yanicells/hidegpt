@@ -9,15 +9,14 @@ import * as Random from 'effect/Random'
 import * as Stream from 'effect/Stream'
 import * as TestClock from 'effect/testing/TestClock'
 
+import { HIDDEN_REPLY, presentFailure, presentItem } from '../main/session/present'
 import { BinaryMissingError } from '../provider/errors'
-import type {
-  LegacyAdapterEvent as AdapterEvent,
-  LegacyProviderSession as ProviderSession,
-} from '../provider/legacyEvents'
+import type { Item } from '../provider/events'
 import type { ProcessSupervisor, SpawnOptions } from '../provider/ProcessSupervisor'
-import { presentFailure } from '../main/session/present'
-import type { Block } from '../shared/model'
+import type { AdapterEvent, ProviderSession } from '../provider/ProviderAdapter'
 import { stealthViolations } from '../shared/stealth'
+import { PROTOCOL_ALLOWLIST } from '../vendor/effect-codex-app-server/scripts/allowlist'
+import { UPSTREAM_METHODS } from '../vendor/effect-codex-app-server/_generated/upstream.gen.ts'
 import type * as CodexRpc from '../vendor/effect-codex-app-server/rpc.ts'
 import * as CodexAdapter from './CodexAdapter'
 import {
@@ -30,7 +29,6 @@ import {
   type FakeCodex,
   type FakeCodexOptions,
 } from './FakeCodex'
-import { HIDDEN_REPLY } from './mapping.ts'
 
 const SETTINGS = { model: null, effort: null, serviceTier: null, mode: null }
 
@@ -46,24 +44,33 @@ const open = (options: FakeCodexOptions = {}) =>
 
 const settle = Effect.yieldNow.pipe(Effect.repeat({ times: 20 }))
 
-const send = (session: ProviderSession, text: string, clientId = 'local-1') =>
-  session.send('thr_1', { text, images: [], skill: null, clientId }, SETTINGS)
+const send = (session: ProviderSession, text: string, clientId = 'local-1', turnId = 'turn-1') =>
+  session.send('thr_1', turnId, { text, images: [], skill: null, clientId }, SETTINGS)
 
 /** Params of every request the client sent with `method`, in order. */
 const paramsOf = (peer: FakeCodex, method: string) =>
   peer.calls.filter((call) => call.method === method).map((call) => call.params)
 
-/** User blocks the adapter emitted, with the draft each one confirms. */
+/** Every item the adapter upserted, in order. */
+const upserts = (events: ReadonlyArray<AdapterEvent>) =>
+  events.flatMap((event) => (event.type === 'item.upserted' ? [event] : []))
+
+/** User items the adapter emitted, with the draft each one confirms. */
 const userEchoes = (events: ReadonlyArray<AdapterEvent>) =>
-  events.flatMap((event) => (event.type === 'block' && event.block.kind === 'user' ? [event] : []))
+  upserts(events).filter((event) => event.item.kind === 'user')
 
-/** Id of the newest approval block, the handle `respond` takes. */
-const approvalId = (events: ReadonlyArray<AdapterEvent>) => {
-  const block = events.findLast((event) => event.type === 'block' && event.block.kind === 'approval')
-  return block?.type === 'block' ? block.block.id : ''
-}
+/** Id of the newest request item, the handle `respond` takes. */
+const requestId = (events: ReadonlyArray<AdapterEvent>) =>
+  upserts(events).findLast((event) => event.item.kind === 'request')?.item.id ?? ''
 
-/** Sends a server request, lets its block appear, answers it, and returns what Codex got back. */
+/** Each turn's terminal. */
+const ends = (events: ReadonlyArray<AdapterEvent>) => events.filter((event) => event.type === 'turn.ended')
+
+/** Codex starts native turn `turnId` on the document (or `threadId`) on its own. */
+const started = (peer: FakeCodex, turnId: string, threadId = 'thr_1') =>
+  peer.notify('turn/started', { threadId, turn: stubTurn(turnId, [], 'inProgress') })
+
+/** Sends a server request, lets its item appear, answers it, and returns what Codex got back. */
 const answerRequest = <M extends CodexRpc.ServerRequestMethod>(
   opened: { peer: FakeCodex; session: ProviderSession; events: AdapterEvent[] },
   method: M,
@@ -73,9 +80,34 @@ const answerRequest = <M extends CodexRpc.ServerRequestMethod>(
   Effect.gen(function* () {
     const answer = yield* opened.peer.request(method, params).pipe(Effect.forkScoped)
     yield* settle
-    yield* opened.session.respond('thr_1', approvalId(opened.events), reply)
+    yield* opened.session.respond('thr_1', requestId(opened.events), reply)
     return yield* Fiber.join(answer)
   })
+
+/** The items these events build: an upsert replaces the item with its id, a delta extends its text. */
+const page = (events: ReadonlyArray<AdapterEvent>) => {
+  const items: Item[] = []
+  for (const event of events) {
+    if (event.type === 'item.upserted') {
+      const at = items.findIndex((item) => item.id === event.item.id)
+      if (at === -1) items.push(event.item)
+      else items[at] = event.item
+    } else if (event.type === 'item.delta') {
+      const at = items.findIndex((item) => item.id === event.itemId)
+      const item = at === -1 ? event.create : items[at]
+      if (!item) continue
+      const grown =
+        item.kind === 'assistant'
+          ? { ...item, text: item.text + event.delta }
+          : item.kind === 'tool'
+            ? { ...item, output: item.output + event.delta }
+            : item
+      if (at === -1) items.push(grown)
+      else items[at] = grown
+    }
+  }
+  return items
+}
 
 const HUMANIZER = { name: 'humanizer', description: '', path: '/tmp/skills/humanizer/SKILL.md' }
 
@@ -89,12 +121,38 @@ const recordingSupervisor = () => {
   return { spawned, supervisor: { spawn } as unknown as ProcessSupervisor['Service'] }
 }
 
+const subagentStarted = {
+  type: 'subAgentActivity' as const,
+  id: 's1',
+  agentPath: 'helper',
+  agentThreadId: 'thr_child',
+  kind: 'started' as const,
+}
+const childThread = {
+  ...stubThread('thr_child', ''),
+  source: { subAgent: { thread_spawn: { parent_thread_id: 'thr_1', depth: 1 } } },
+}
+
 describe('CodexAdapter', () => {
   it.effect('starts the app server under the docs-desktop originator', () =>
     Effect.gen(function* () {
       const { spawned, supervisor } = recordingSupervisor()
       yield* Effect.flip(Effect.scoped(CodexAdapter.spawnAppServer(supervisor)))
       expect(spawned[0]?.env).toEqual({ CODEX_INTERNAL_ORIGINATOR_OVERRIDE: 'docs-desktop' })
+    }),
+  )
+
+  it.effect('opts out of the notifications it drops, each one Codex defines and Docs does not handle', () =>
+    Effect.gen(function* () {
+      const { peer } = yield* open()
+      expect(paramsOf(peer, 'initialize')[0]).toMatchObject({
+        capabilities: { optOutNotificationMethods: [...CodexAdapter.OPT_OUT_NOTIFICATIONS] },
+      })
+      const handled: ReadonlyArray<string> = PROTOCOL_ALLOWLIST.serverNotifications
+      for (const method of CodexAdapter.OPT_OUT_NOTIFICATIONS) {
+        expect(UPSTREAM_METHODS, method).toContain(method)
+        expect(handled, method).not.toContain(method)
+      }
     }),
   )
 
@@ -114,13 +172,22 @@ describe('CodexAdapter', () => {
       const { session, events } = yield* open({ reply: () => 'Hello there.' })
       yield* send(session, 'Hi')
       yield* settle
-      const types = events.map((event) => event.type)
-      expect(types[0]).toBe('turnStarted')
-      expect(events[1]).toMatchObject({ type: 'block', replaces: 'local-1', block: { kind: 'user', text: 'Hi' } })
-      const text = events.flatMap((event) => (event.type === 'text' ? [event.delta] : [])).join('')
+      expect(events[0]).toEqual({ type: 'turn.started', threadId: 'thr_1', turnId: 'turn-1' })
+      expect(userEchoes(events)[0]).toMatchObject({ replaces: 'local-1', item: { kind: 'user', text: 'Hi' } })
+      const text = events.flatMap((event) => (event.type === 'item.delta' ? [event.delta] : [])).join('')
       expect(text).toBe('Hello there.')
-      expect(events.at(-2)).toMatchObject({ type: 'block', block: { kind: 'agent', text: 'Hello there.' } })
-      expect(events.at(-1)).toEqual({ type: 'turnEnded', threadId: 'thr_1', nativeTurnId: 'turn_1' })
+      expect(events.at(-2)).toMatchObject({
+        type: 'item.upserted',
+        turnId: 'turn-1',
+        item: { kind: 'assistant', text: 'Hello there.' },
+      })
+      expect(events.at(-1)).toEqual({
+        type: 'turn.ended',
+        threadId: 'thr_1',
+        turnId: 'turn-1',
+        status: 'completed',
+        failure: null,
+      })
     }),
   )
 
@@ -134,25 +201,43 @@ describe('CodexAdapter', () => {
       const { session, events } = yield* open({ reply: () => 'Answer-5e2a about leaves.' })
       yield* send(session, 'Prompt-9c3f why are leaves green?')
       yield* settle
-      expect(events.at(-1)).toEqual({ type: 'turnEnded', threadId: 'thr_1', nativeTurnId: 'turn_1' })
+      expect(events.at(-1)).toMatchObject({ type: 'turn.ended', status: 'completed' })
       expect(logged.join('\n')).not.toMatch(/Prompt-9c3f|Answer-5e2a/)
     }).pipe(Effect.provide(Logger.layer([capture])), Effect.provideService(References.MinimumLogLevel, 'Debug'))
   })
 
-  it.effect('interrupts the running turn by its id', () =>
+  it.effect('interrupts the running turn by its native id', () =>
     Effect.gen(function* () {
       const { peer, session, events } = yield* open({ reply: null })
       yield* send(session, 'Long answer please')
       yield* settle
-      yield* session.interrupt('thr_1')
+      yield* session.interrupt('thr_1', 'turn-1')
       yield* settle
-      const interrupt = peer.calls.find((call) => call.method === 'turn/interrupt')
-      expect(interrupt?.params).toEqual({ threadId: 'thr_1', turnId: 'turn_1' })
-      expect(events.at(-1)).toEqual({ type: 'turnEnded', threadId: 'thr_1', nativeTurnId: 'turn_1' })
+      expect(paramsOf(peer, 'turn/interrupt')).toEqual([{ threadId: 'thr_1', turnId: 'turn_1' }])
+      expect(ends(events)).toEqual([
+        { type: 'turn.ended', threadId: 'thr_1', turnId: 'turn-1', status: 'interrupted', failure: null },
+      ])
     }),
   )
 
-  it.effect('holds an approval until the person answers, then replies with their decision', () =>
+  it.effect('a turn Codex starts after its send was given up is stopped, and stays off the page', () =>
+    Effect.gen(function* () {
+      const { peer, session, events } = yield* open({
+        reply: () => 'Late answer.',
+        before: (method) => (method === 'turn/start' ? Effect.sleep('2 minutes') : Effect.void),
+      })
+      const sending = yield* Effect.forkScoped(Effect.exit(send(session, 'Hi')))
+      yield* settle
+      yield* TestClock.adjust('61 seconds')
+      expect(Exit.isFailure(yield* Fiber.join(sending))).toBe(true)
+      yield* TestClock.adjust('2 minutes')
+      yield* settle
+      expect(paramsOf(peer, 'turn/interrupt')).toEqual([{ threadId: 'thr_1', turnId: 'turn_1' }])
+      expect(page(events).filter((item) => item.kind === 'assistant')).toEqual([])
+    }),
+  )
+
+  it.effect('holds a request until the person answers, then replies with their decision', () =>
     Effect.gen(function* () {
       const { peer, session, events } = yield* open()
       const answer = yield* peer
@@ -161,21 +246,27 @@ describe('CodexAdapter', () => {
           turnId: 'turn_1',
           itemId: 'cmd_1',
           command: 'ls',
+          reason: 'list the folder',
           startedAtMs: 1,
         })
         .pipe(Effect.forkScoped)
       yield* settle
-      const block = events.find((event) => event.type === 'block')
-      expect(block).toMatchObject({ block: { kind: 'approval', title: 'Run command?', body: 'ls' } })
-      const blockId = block?.type === 'block' ? block.block.id : ''
-      yield* session.respond('thr_1', blockId, { accept: true, answers: {} })
+      expect(upserts(events)[0]?.item).toMatchObject({
+        kind: 'request',
+        request: 'command',
+        status: 'pending',
+        subject: 'ls',
+        detail: 'list the folder',
+      })
+      const id = requestId(events)
+      yield* session.respond('thr_1', id, { accept: true, answers: {} })
       expect(yield* Fiber.join(answer)).toEqual({ decision: 'accept' })
-      const again = yield* Effect.exit(session.respond('thr_1', blockId, { accept: true, answers: {} }))
+      const again = yield* Effect.exit(session.respond('thr_1', id, { accept: true, answers: {} }))
       expect(Exit.isFailure(again)).toBe(true)
     }),
   )
 
-  it.effect('marks an approval skipped when Codex settles it first', () =>
+  it.effect('marks a request expired when Codex settles it first', () =>
     Effect.gen(function* () {
       const { peer, events } = yield* open()
       yield* peer
@@ -187,10 +278,37 @@ describe('CodexAdapter', () => {
         })
         .pipe(Effect.forkScoped)
       yield* settle
-      const [requestId] = peer.pendingRequests()
-      yield* peer.notify('serverRequest/resolved', { threadId: 'thr_1', requestId })
+      const [pending] = peer.pendingRequests()
+      yield* peer.notify('serverRequest/resolved', { threadId: 'thr_1', requestId: pending })
       yield* settle
-      expect(events.at(-1)).toMatchObject({ type: 'resolved', threadId: 'thr_1', resolved: 'skipped' })
+      expect(events.at(-1)).toMatchObject({
+        type: 'item.upserted',
+        threadId: 'thr_1',
+        item: { kind: 'request', request: 'file_change', status: 'expired' },
+      })
+    }),
+  )
+
+  it.effect('a request still open when its turn ends is declined, and a late reply is refused', () =>
+    Effect.gen(function* () {
+      const { peer, session, events } = yield* open()
+      yield* started(peer, 'turn_1')
+      const answer = yield* peer
+        .request('item/commandExecution/requestApproval', {
+          threadId: 'thr_1',
+          turnId: 'turn_1',
+          itemId: 'cmd_1',
+          command: 'ls',
+          startedAtMs: 1,
+        })
+        .pipe(Effect.forkScoped)
+      yield* settle
+      const id = requestId(events)
+      yield* peer.notify('turn/completed', { threadId: 'thr_1', turn: stubTurn('turn_1', [], 'completed') })
+      yield* settle
+      expect(yield* Fiber.join(answer)).toEqual({ decision: 'decline' })
+      const late = yield* Effect.flip(session.respond('thr_1', id, { accept: true, answers: {} }))
+      expect(late.message).toBe('This suggestion is no longer waiting for an answer.')
     }),
   )
 
@@ -201,18 +319,53 @@ describe('CodexAdapter', () => {
       yield* settle
       yield* TestClock.adjust('91 seconds')
       const error = yield* Fiber.join(opening)
-      expect(error._tag).toBe('ProviderTimeoutError')
       expect(error).toMatchObject({ _tag: 'ProviderTimeoutError', operation: 'thread/resume', seconds: 90 })
     }),
   )
 
-  it.effect('reports a crash with the exit code and the stderr line', () =>
+  it.effect('reports a crash with the exit code and the stderr line, and fails the open turn', () =>
     Effect.gen(function* () {
-      const { peer, session } = yield* open()
+      const { peer, session, events } = yield* open({ reply: null })
+      yield* send(session, 'Hi')
+      yield* settle
       const exited = yield* Effect.forkScoped(Effect.flip(session.awaitExit))
       yield* peer.exit(1, 'Error: config.toml is invalid')
       const error = yield* Fiber.join(exited)
       expect(error).toMatchObject({ _tag: 'ProcessExitedError', code: 1, stderr: 'Error: config.toml is invalid' })
+      yield* settle
+      expect(ends(events)).toMatchObject([{ turnId: 'turn-1', status: 'failed' }])
+    }),
+  )
+
+  it.effect('a notification Docs fails to handle ends the session and fails the open turn', () =>
+    Effect.gen(function* () {
+      const peer = makeFakeCodex({ reply: null })
+      // The first finished item reaches Docs with a field that throws when read: a handler bug.
+      let broken = true
+      const poison = (name: string, params: object) =>
+        name === 'item/completed' && broken
+          ? ((broken = false),
+            Object.defineProperty({ ...params }, 'item', {
+              get: () => {
+                throw new Error('bad frame')
+              },
+            }))
+          : params
+      const connect = Effect.map(peer.connect, (client): CodexAdapter.Client => ({
+        ...client,
+        handleServerNotification: (name, handler) =>
+          client.handleServerNotification(name, (params) => handler(poison(name, params) as typeof params)),
+      }))
+      const session = yield* CodexAdapter.make(connect).openSession
+      const events: AdapterEvent[] = []
+      yield* Stream.runForEach(session.events, (event) => Effect.sync(() => events.push(event))).pipe(Effect.forkScoped)
+      yield* send(session, 'Hi')
+      const exited = yield* Effect.forkScoped(Effect.flip(session.awaitExit))
+      yield* settle
+      const error = yield* Fiber.join(exited)
+      expect(error._tag).toBe('ProviderDefectError')
+      yield* settle
+      expect(ends(events)).toMatchObject([{ turnId: 'turn-1', status: 'failed' }])
     }),
   )
 
@@ -241,12 +394,28 @@ describe('CodexAdapter', () => {
         excludeTurns: true,
         initialTurnsPage: { sortDirection: 'desc', itemsView: 'full' },
       })
-      expect(opened.blocks.map((block) => block.id)).toEqual(['u1', 'a1'])
+      expect(opened.items.map((item) => item.id)).toEqual(['u1', 'a1'])
       expect(opened.olderCursor).toBe('older')
+      expect(opened.activeTurnId).toBeNull()
 
       const older = yield* session.loadOlder('thr_1', 'older')
-      expect(older.blocks).toEqual([{ kind: 'user', id: 'u0', text: 'first question' }])
+      expect(older.items).toEqual([{ kind: 'user', id: 'u0', text: 'first question' }])
       expect(older.cursor).toBeNull()
+    }),
+  )
+
+  it.effect('adopts the turn already running in a document it opens', () =>
+    Effect.gen(function* () {
+      const { peer, session, events } = yield* open({
+        turns: [stubTurn('t-live', [userItem('u1', 'question')], 'inProgress')],
+        handlers: {},
+      })
+      peer.threads[0] = { ...peer.threads[0]!, status: { type: 'active', activeFlags: [] } }
+      const opened = yield* session.openThread('thr_1')
+      expect(opened.activeTurnId).not.toBeNull()
+      yield* peer.notify('turn/completed', { threadId: 'thr_1', turn: stubTurn('t-live', [], 'completed') })
+      yield* settle
+      expect(ends(events)).toMatchObject([{ turnId: opened.activeTurnId, status: 'completed' }])
     }),
   )
 
@@ -276,7 +445,7 @@ describe('CodexAdapter', () => {
         ],
       })
       const opened = yield* session.openThread('thr_1')
-      expect(opened.blocks.map((block) => block.id)).toEqual(['u1', 'a1'])
+      expect(opened.items.map((item) => item.id)).toEqual(['u1', 'a1'])
 
       const item = { type: 'reasoning' as const, id: 'r2', summary: ['more'], content: [] }
       yield* peer.notify('item/completed', { threadId: 'thr_1', turnId: 'turn_1', item, completedAtMs: 1 })
@@ -300,6 +469,7 @@ describe('CodexAdapter', () => {
       const { peer, session, events } = yield* open()
       yield* session.send(
         'thr_1',
+        'turn-1',
         { text: 'make this sound like me', images: ['/tmp/a.png'], skill: HUMANIZER, clientId: 'local-1' },
         SETTINGS,
       )
@@ -314,7 +484,7 @@ describe('CodexAdapter', () => {
       })
       expect(userEchoes(events)[0]).toMatchObject({
         replaces: 'local-1',
-        block: { kind: 'user', text: 'make this sound like me', images: ['/tmp/a.png'], skills: ['humanizer'] },
+        item: { kind: 'user', text: 'make this sound like me', images: ['/tmp/a.png'], skills: ['humanizer'] },
       })
     }),
   )
@@ -322,7 +492,12 @@ describe('CodexAdapter', () => {
   it.effect('sends an image-only message without an empty text part', () =>
     Effect.gen(function* () {
       const { peer, session } = yield* open()
-      yield* session.send('thr_1', { text: '', images: ['/tmp/a.png'], skill: null, clientId: 'local-1' }, SETTINGS)
+      yield* session.send(
+        'thr_1',
+        'turn-1',
+        { text: '', images: ['/tmp/a.png'], skill: null, clientId: 'local-1' },
+        SETTINGS,
+      )
       expect(paramsOf(peer, 'turn/start')[0]).toMatchObject({ input: [{ type: 'localImage', path: '/tmp/a.png' }] })
     }),
   )
@@ -330,9 +505,10 @@ describe('CodexAdapter', () => {
   it.effect('sends the chosen speed for each turn: a tier id, null for the default, unknown tiers as-is', () =>
     Effect.gen(function* () {
       const { peer, session } = yield* open()
-      for (const serviceTier of ['fast', null, 'mystery-tier']) {
+      for (const [index, serviceTier] of ['fast', null, 'mystery-tier'].entries()) {
         yield* session.send(
           'thr_1',
+          `turn-${index}`,
           { text: 'go', images: [], skill: null, clientId: `local-${serviceTier}` },
           { ...SETTINGS, serviceTier },
         )
@@ -349,8 +525,9 @@ describe('CodexAdapter', () => {
     Effect.gen(function* () {
       const { peer, session } = yield* open()
       const input = { text: 'Hi', images: [], skill: null, clientId: 'local-1' }
-      yield* session.send('thr_1', input, { ...SETTINGS, effort: 'high' })
-      yield* session.send('thr_1', { ...input, clientId: 'local-2' }, { ...SETTINGS, effort: '' })
+      yield* session.send('thr_1', 'turn-1', input, { ...SETTINGS, effort: 'high' })
+      yield* settle
+      yield* session.send('thr_1', 'turn-2', { ...input, clientId: 'local-2' }, { ...SETTINGS, effort: '' })
       expect(paramsOf(peer, 'turn/start').map((params) => (params as { effort?: unknown }).effort)).toEqual([
         'high',
         null,
@@ -375,13 +552,13 @@ describe('CodexAdapter', () => {
   it.effect('two identical messages each confirm their own draft', () =>
     Effect.gen(function* () {
       const { session, events } = yield* open()
-      yield* send(session, 'same text', 'local-1')
+      yield* send(session, 'same text', 'local-1', 'turn-1')
       yield* settle
-      yield* send(session, 'same text', 'local-2')
+      yield* send(session, 'same text', 'local-2', 'turn-2')
       yield* settle
-      expect(userEchoes(events).map((event) => [event.replaces, event.block.id])).toEqual([
-        ['local-1', 'user-turn_1'],
-        ['local-2', 'user-turn_2'],
+      expect(userEchoes(events).map((event) => [event.replaces, event.item.id, event.turnId])).toEqual([
+        ['local-1', 'user-turn_1', 'turn-1'],
+        ['local-2', 'user-turn_2', 'turn-2'],
       ])
     }),
   )
@@ -394,10 +571,11 @@ describe('CodexAdapter', () => {
       yield* settle
       expect(userEchoes(events)).toEqual([
         {
-          type: 'block',
+          type: 'item.upserted',
           threadId: 'thr_1',
+          turnId: null,
           replaces: null,
-          block: { kind: 'user', id: 'u-server', text: 'different text' },
+          item: { kind: 'user', id: 'u-server', text: 'different text' },
         },
       ])
     }),
@@ -406,6 +584,7 @@ describe('CodexAdapter', () => {
   it.effect("a failed turn ends once, with the limit's reset time and no link", () =>
     Effect.gen(function* () {
       const { peer, events } = yield* open()
+      yield* started(peer, 'turn_1')
       const resetsAt = 1_700_003_600
       yield* peer.notify('account/rateLimits/updated', {
         rateLimits: { limitId: 'codex', primary: { usedPercent: 100, resetsAt, windowDurationMins: 300 } },
@@ -419,29 +598,21 @@ describe('CodexAdapter', () => {
       yield* peer.notify('error', { error, willRetry: false, threadId: 'thr_1', turnId: 'turn_1' })
       yield* peer.notify('turn/completed', { threadId: 'thr_1', turn: { ...stubTurn('turn_1', [], 'failed'), error } })
       yield* settle
-      expect(events).toEqual([
-        {
-          type: 'turnEnded',
-          threadId: 'thr_1',
-          nativeTurnId: 'turn_1',
+      expect(ends(events)).toEqual([
+        expect.objectContaining({
+          status: 'failed',
           failure: expect.objectContaining({ class: 'usage_limit', resetAt: resetsAt * 1000 }),
-        },
+        }),
       ])
-      const [end] = events
-      expect(end?.type === 'turnEnded' && end.failure && presentFailure(end.failure)).not.toMatch(/https?:|chatgpt/i)
-    }),
-  )
-
-  it.effect('send returns the native turn id from the start response', () =>
-    Effect.gen(function* () {
-      const { session } = yield* open({ reply: null })
-      expect(yield* send(session, 'Hi')).toBe('turn_1')
+      const [end] = ends(events)
+      expect(end?.type === 'turn.ended' && end.failure && presentFailure(end.failure)).not.toMatch(/https?:|chatgpt/i)
     }),
   )
 
   it.effect('a failure Docs has no sentence for ends the turn with a neutral one', () =>
     Effect.gen(function* () {
       const { peer, events } = yield* open()
+      yield* started(peer, 'turn_1')
       const error = {
         message: 'Codex hit an internal model error',
         codexErrorInfo: 'other' as const,
@@ -450,83 +621,32 @@ describe('CodexAdapter', () => {
       }
       yield* peer.notify('turn/completed', { threadId: 'thr_1', turn: { ...stubTurn('turn_1', [], 'failed'), error } })
       yield* settle
-      expect(events).toEqual([
-        {
-          type: 'turnEnded',
-          threadId: 'thr_1',
-          nativeTurnId: 'turn_1',
-          failure: expect.objectContaining({ class: 'unknown' }),
-        },
+      expect(ends(events)).toEqual([
+        expect.objectContaining({ status: 'failed', failure: expect.objectContaining({ class: 'unknown' }) }),
       ])
     }),
   )
 
-  it.effect('a retry shows a notice until the answer resumes', () =>
+  it.effect("a retry is a notice with Codex's progress, never its words", () =>
     Effect.gen(function* () {
       const { peer, events } = yield* open()
-      const error = { message: 'Reconnecting… 1/5', codexErrorInfo: null, additionalDetails: null, misalignment: null }
+      yield* started(peer, 'turn_1')
+      const error = {
+        message: 'Reconnecting to chatgpt.com… 2/5',
+        codexErrorInfo: null,
+        additionalDetails: null,
+        misalignment: null,
+      }
       yield* peer.notify('error', { error, willRetry: true, threadId: 'thr_1', turnId: 'turn_1' })
       yield* settle
-      expect(events).toEqual([{ type: 'notice', message: 'Reconnecting… 1/5' }])
-      yield* peer.notify('item/agentMessage/delta', { threadId: 'thr_1', turnId: 'turn_1', itemId: 'a1', delta: 'Hi' })
-      yield* peer.notify('item/agentMessage/delta', { threadId: 'thr_1', turnId: 'turn_1', itemId: 'a1', delta: '!' })
-      yield* settle
-      expect(events.filter((event) => event.type === 'clearNotice')).toEqual([
-        { type: 'clearNotice', message: 'Reconnecting… 1/5' },
+      expect(upserts(events).map((event) => event.item)).toEqual([
+        { kind: 'notice', id: 'retry-turn_1', notice: 'retrying', detail: '2/5' },
       ])
-    }),
-  )
-
-  it.effect('a retry notice also clears when work starts or a command prints', () =>
-    Effect.gen(function* () {
-      const { peer, events } = yield* open()
-      const retry = (message: string) =>
-        peer.notify('error', {
-          error: { message, codexErrorInfo: null, additionalDetails: null, misalignment: null },
-          willRetry: true,
-          threadId: 'thr_1',
-          turnId: 'turn_1',
-        })
-      yield* retry('Reconnecting… 1/5')
-      yield* peer.notify('item/started', {
-        threadId: 'thr_1',
-        turnId: 'turn_1',
-        item: agentItem('a1', ''),
-        startedAtMs: 1,
-      })
-      yield* retry('Reconnecting… 2/5')
-      yield* peer.notify('item/commandExecution/outputDelta', {
-        threadId: 'thr_1',
-        turnId: 'turn_1',
-        itemId: 'cmd_1',
-        delta: 'ok',
-      })
-      yield* settle
-      expect(events.filter((event) => event.type === 'clearNotice')).toEqual([
-        { type: 'clearNotice', message: 'Reconnecting… 1/5' },
-        { type: 'clearNotice', message: 'Reconnecting… 2/5' },
-      ])
+      expect(ends(events)).toEqual([])
     }),
   )
 
   describe('a reply Codex moderated to hide', () => {
-    /** The page these events build: a block replaces the one with its id, a delta extends its reply. */
-    const page = (events: ReadonlyArray<AdapterEvent>) => {
-      const blocks: Block[] = []
-      for (const event of events) {
-        const id = event.type === 'block' ? event.block.id : event.type === 'text' ? event.blockId : null
-        const at = blocks.findIndex((block) => block.id === id)
-        if (event.type === 'block') {
-          if (at === -1) blocks.push(event.block)
-          else blocks[at] = event.block
-        } else if (event.type === 'text') {
-          const block = blocks[at]
-          if (!block) blocks.push({ kind: 'agent', id: event.blockId, text: event.delta })
-          else if (block.kind === 'agent') blocks[at] = { ...block, text: block.text + event.delta }
-        }
-      }
-      return blocks
-    }
     const hiddenItem = (id: string) => ({
       ...agentItem(id, 'secret words'),
       moderation: {
@@ -539,6 +659,7 @@ describe('CodexAdapter', () => {
       },
     })
     const delta = (itemId: string, text: string) => ({ threadId: 'thr_1', turnId: 'turn_1', itemId, delta: text })
+    const hidden = { kind: 'assistant', id: 'a1', text: HIDDEN_REPLY, phase: 'final' }
 
     it.effect('drops the deltas that follow a hidden start, while it streams and after', () =>
       Effect.gen(function* () {
@@ -552,7 +673,7 @@ describe('CodexAdapter', () => {
         yield* peer.notify('item/agentMessage/delta', delta('a1', 'secret'))
         yield* peer.notify('item/agentMessage/delta', delta('a1', ' words'))
         yield* settle
-        expect(page(events)).toEqual([{ kind: 'agent', id: 'a1', text: HIDDEN_REPLY }])
+        expect(page(events)).toEqual([hidden])
         yield* peer.notify('item/completed', {
           threadId: 'thr_1',
           turnId: 'turn_1',
@@ -560,7 +681,7 @@ describe('CodexAdapter', () => {
           completedAtMs: 2,
         })
         yield* settle
-        expect(page(events)).toEqual([{ kind: 'agent', id: 'a1', text: HIDDEN_REPLY }])
+        expect(page(events)).toEqual([hidden])
       }),
     )
 
@@ -582,22 +703,18 @@ describe('CodexAdapter', () => {
           completedAtMs: 2,
         })
         yield* settle
-        expect(page(events)).toEqual([{ kind: 'agent', id: 'a1', text: HIDDEN_REPLY }])
+        expect(page(events)).toEqual([hidden])
       }),
     )
   })
 
   it.effect("a subagent's request shows in the document that started it, and Stop ends both turns", () =>
     Effect.gen(function* () {
-      const opened = yield* open()
+      const opened = yield* open({ reply: null })
       const { peer, session, events } = opened
-      const child = {
-        ...stubThread('thr_child', ''),
-        source: { subAgent: { thread_spawn: { parent_thread_id: 'thr_1', depth: 1 } } },
-      }
-      yield* peer.notify('thread/started', { thread: child })
-      yield* peer.notify('turn/started', { threadId: 'thr_1', turn: stubTurn('turn_1', [], 'inProgress') })
-      yield* peer.notify('turn/started', { threadId: 'thr_child', turn: stubTurn('turn_c', [], 'inProgress') })
+      yield* peer.notify('thread/started', { thread: childThread })
+      yield* send(session, 'research this')
+      yield* started(peer, 'turn_c', 'thr_child')
       yield* peer.notify('item/agentMessage/delta', {
         threadId: 'thr_child',
         turnId: 'turn_c',
@@ -614,18 +731,19 @@ describe('CodexAdapter', () => {
         })
         .pipe(Effect.forkScoped)
       yield* settle
-      expect(events.map((event) => ('threadId' in event ? event.threadId : null))).toEqual(['thr_1', 'thr_1'])
-      yield* session.respond('thr_1', approvalId(events), { accept: true, answers: {} })
+      expect(events.every((event) => !('threadId' in event) || event.threadId === 'thr_1')).toBe(true)
+      expect(events.some((event) => event.type === 'item.delta' && event.itemId === 'c1')).toBe(false)
+      yield* session.respond('thr_1', requestId(events), { accept: true, answers: {} })
       expect(yield* Fiber.join(answer)).toEqual({ decision: 'accept' })
 
-      yield* session.interrupt('thr_1')
+      yield* session.interrupt('thr_1', 'turn-1')
       expect(paramsOf(peer, 'turn/interrupt')).toEqual([
         { threadId: 'thr_1', turnId: 'turn_1' },
         { threadId: 'thr_child', turnId: 'turn_c' },
       ])
       yield* settle
-      expect(events.filter((event) => event.type === 'turnEnded')).toEqual([
-        { type: 'turnEnded', threadId: 'thr_1', nativeTurnId: 'turn_1' },
+      expect(ends(events)).toEqual([
+        { type: 'turn.ended', threadId: 'thr_1', turnId: 'turn-1', status: 'interrupted', failure: null },
       ])
     }),
   )
@@ -633,14 +751,12 @@ describe('CodexAdapter', () => {
   it.effect('a subagent announced only by its activity item still belongs to the document', () =>
     Effect.gen(function* () {
       const { peer, events } = yield* open()
-      const item = {
-        type: 'subAgentActivity' as const,
-        id: 's1',
-        agentPath: 'helper',
-        agentThreadId: 'thr_child',
-        kind: 'started' as const,
-      }
-      yield* peer.notify('item/started', { threadId: 'thr_1', turnId: 'turn_1', item, startedAtMs: 1 })
+      yield* peer.notify('item/started', {
+        threadId: 'thr_1',
+        turnId: 'turn_1',
+        item: subagentStarted,
+        startedAtMs: 1,
+      })
       yield* peer.notify('item/agentMessage/delta', {
         threadId: 'thr_child',
         turnId: 'turn_c',
@@ -658,7 +774,7 @@ describe('CodexAdapter', () => {
         .pipe(Effect.forkScoped)
       yield* settle
       expect(events).toMatchObject([
-        { type: 'block', threadId: 'thr_1', block: { kind: 'approval', title: 'Run command?' } },
+        { type: 'item.upserted', threadId: 'thr_1', item: { kind: 'request', request: 'command' } },
       ])
     }),
   )
@@ -666,88 +782,82 @@ describe('CodexAdapter', () => {
   it.effect('a stopped document ends only after its subagent turns have', () =>
     Effect.gen(function* () {
       const { peer, events } = yield* open()
-      const item = {
-        type: 'subAgentActivity' as const,
-        id: 's1',
-        agentPath: 'helper',
-        agentThreadId: 'thr_child',
-        kind: 'started' as const,
-      }
-      yield* peer.notify('item/started', { threadId: 'thr_1', turnId: 'turn_1', item, startedAtMs: 1 })
-      yield* peer.notify('turn/started', { threadId: 'thr_1', turn: stubTurn('turn_1', [], 'inProgress') })
-      yield* peer.notify('turn/started', { threadId: 'thr_child', turn: stubTurn('turn_c', [], 'inProgress') })
+      yield* peer.notify('item/started', {
+        threadId: 'thr_1',
+        turnId: 'turn_1',
+        item: subagentStarted,
+        startedAtMs: 1,
+      })
+      yield* started(peer, 'turn_1')
+      yield* started(peer, 'turn_c', 'thr_child')
       yield* peer.notify('turn/completed', { threadId: 'thr_1', turn: stubTurn('turn_1', [], 'interrupted') })
       yield* settle
-      expect(events.filter((event) => event.type === 'turnEnded')).toEqual([])
+      expect(ends(events)).toEqual([])
       yield* peer.notify('turn/completed', { threadId: 'thr_child', turn: stubTurn('turn_c', [], 'interrupted') })
       yield* settle
-      expect(events.filter((event) => event.type === 'turnEnded')).toEqual([
-        { type: 'turnEnded', threadId: 'thr_1', nativeTurnId: 'turn_1' },
-      ])
+      expect(ends(events)).toMatchObject([{ threadId: 'thr_1', status: 'interrupted' }])
     }),
   )
 
-  it.effect('a held end is dropped once the document starts its next turn', () =>
+  it.effect('a held end lands once the document starts its next turn', () =>
     Effect.gen(function* () {
       const { peer, events } = yield* open()
-      const item = {
-        type: 'subAgentActivity' as const,
-        id: 's1',
-        agentPath: 'helper',
-        agentThreadId: 'thr_child',
-        kind: 'started' as const,
-      }
-      yield* peer.notify('item/started', { threadId: 'thr_1', turnId: 'turn_1', item, startedAtMs: 1 })
-      yield* peer.notify('turn/started', { threadId: 'thr_1', turn: stubTurn('turn_1', [], 'inProgress') })
-      yield* peer.notify('turn/started', { threadId: 'thr_child', turn: stubTurn('turn_c', [], 'inProgress') })
+      yield* peer.notify('item/started', {
+        threadId: 'thr_1',
+        turnId: 'turn_1',
+        item: subagentStarted,
+        startedAtMs: 1,
+      })
+      yield* started(peer, 'turn_1')
+      yield* started(peer, 'turn_c', 'thr_child')
       yield* peer.notify('turn/completed', { threadId: 'thr_1', turn: stubTurn('turn_1', [], 'interrupted') })
       // The person sends again before the subagent settles.
-      yield* peer.notify('turn/started', { threadId: 'thr_1', turn: stubTurn('turn_2', [], 'inProgress') })
+      yield* started(peer, 'turn_2')
       yield* peer.notify('turn/completed', { threadId: 'thr_child', turn: stubTurn('turn_c', [], 'interrupted') })
       yield* settle
       const turnEvents = () =>
-        events.filter((event) => event.type === 'turnStarted' || event.type === 'turnEnded').map((event) => event.type)
-      expect(turnEvents()).toEqual(['turnStarted', 'turnStarted'])
+        events
+          .filter((event) => event.type === 'turn.started' || event.type === 'turn.ended')
+          .map((event) => event.type)
+      expect(turnEvents()).toEqual(['turn.started', 'turn.ended', 'turn.started'])
       yield* peer.notify('turn/completed', { threadId: 'thr_1', turn: stubTurn('turn_2', [], 'completed') })
       yield* settle
-      expect(turnEvents()).toEqual(['turnStarted', 'turnStarted', 'turnEnded'])
+      expect(turnEvents()).toEqual(['turn.started', 'turn.ended', 'turn.started', 'turn.ended'])
     }),
   )
 
   it.effect('Stop still interrupts the other turns when one has already ended', () =>
     Effect.gen(function* () {
-      const child = {
-        ...stubThread('thr_child', ''),
-        source: { subAgent: { thread_spawn: { parent_thread_id: 'thr_1', depth: 1 } } },
-      }
       const { peer, session } = yield* open({
+        reply: null,
         handlers: {
           'turn/interrupt': (params) =>
             params.threadId === 'thr_child' ? Effect.fail(rpcFailure('no running turn')) : Effect.succeed({}),
         },
       })
-      yield* peer.notify('thread/started', { thread: child })
-      yield* peer.notify('turn/started', { threadId: 'thr_1', turn: stubTurn('turn_1', [], 'inProgress') })
-      yield* peer.notify('turn/started', { threadId: 'thr_child', turn: stubTurn('turn_c', [], 'inProgress') })
+      yield* peer.notify('thread/started', { thread: childThread })
+      yield* send(session, 'research this')
+      yield* started(peer, 'turn_c', 'thr_child')
       yield* settle
-      yield* session.interrupt('thr_1')
+      yield* session.interrupt('thr_1', 'turn-1')
       expect(paramsOf(peer, 'turn/interrupt')).toHaveLength(2)
     }),
   )
 
   it.effect('Stop fails when no turn could be interrupted', () =>
     Effect.gen(function* () {
-      const { peer, session } = yield* open({
+      const { session } = yield* open({
+        reply: null,
         handlers: { 'turn/interrupt': () => Effect.fail(rpcFailure('no running turn')) },
       })
-      yield* peer.notify('turn/started', { threadId: 'thr_1', turn: stubTurn('turn_1', [], 'inProgress') })
+      yield* send(session, 'Hi')
       yield* settle
-      const exit = yield* Effect.exit(session.interrupt('thr_1'))
+      const exit = yield* Effect.exit(session.interrupt('thr_1', 'turn-1'))
       expect(Exit.isFailure(exit)).toBe(true)
     }),
   )
 
-  it.effect('a reported error shows only on the failed turn it belongs to', () =>
+  it.effect('an error reported for another turn does not end the running one', () =>
     Effect.gen(function* () {
       const { peer, events } = yield* open()
       const error = {
@@ -756,41 +866,42 @@ describe('CodexAdapter', () => {
         additionalDetails: null,
         misalignment: null,
       }
-      // Reported for turn_1, which still completes: no error.
-      yield* peer.notify('error', { error, willRetry: false, threadId: 'thr_1', turnId: 'turn_1' })
-      yield* peer.notify('turn/completed', { threadId: 'thr_1', turn: stubTurn('turn_1', [], 'completed') })
+      yield* started(peer, 'turn_2')
       // Reported for an earlier turn, then turn_2 fails on its own: not that earlier error.
       yield* peer.notify('error', { error, willRetry: false, threadId: 'thr_1', turnId: 'turn_0' })
+      yield* settle
+      expect(ends(events)).toEqual([])
       yield* peer.notify('turn/completed', { threadId: 'thr_1', turn: stubTurn('turn_2', [], 'failed') })
       yield* settle
-      expect(events).toEqual([
-        { type: 'turnEnded', threadId: 'thr_1', nativeTurnId: 'turn_1' },
-        { type: 'turnEnded', threadId: 'thr_1', nativeTurnId: 'turn_2' },
+      expect(ends(events)).toEqual([
+        expect.objectContaining({
+          status: 'failed',
+          failure: expect.objectContaining({ class: 'unknown', detail: '' }),
+        }),
       ])
     }),
   )
 
   it.effect('an error that arrives before its turn/started still ends that turn', () =>
     Effect.gen(function* () {
-      const { peer, events } = yield* open()
-      yield* peer.notify('turn/started', { threadId: 'thr_1', turn: stubTurn('turn_1', [], 'inProgress') })
-      yield* peer.notify('turn/completed', { threadId: 'thr_1', turn: stubTurn('turn_1', [], 'completed') })
+      const { peer, session, events } = yield* open({
+        handlers: { 'turn/start': () => Effect.succeed({ turn: stubTurn('turn_2', [], 'inProgress') }) },
+      })
       const error = {
         message: 'Unauthorized',
         codexErrorInfo: 'unauthorized' as const,
         additionalDetails: null,
         misalignment: null,
       }
+      const sending = yield* Effect.forkScoped(send(session, 'Hi'))
       yield* peer.notify('error', { error, willRetry: false, threadId: 'thr_1', turnId: 'turn_2' })
-      yield* peer.notify('turn/started', { threadId: 'thr_1', turn: stubTurn('turn_2', [], 'inProgress') })
+      yield* Fiber.join(sending)
+      yield* started(peer, 'turn_2')
       yield* peer.notify('turn/completed', { threadId: 'thr_1', turn: stubTurn('turn_2', [], 'failed') })
       yield* settle
-      expect(events.at(-1)).toEqual({
-        type: 'turnEnded',
-        threadId: 'thr_1',
-        nativeTurnId: 'turn_2',
-        failure: expect.objectContaining({ class: 'auth' }),
-      })
+      expect(ends(events)).toEqual([
+        expect.objectContaining({ turnId: 'turn-1', failure: expect.objectContaining({ class: 'auth' }) }),
+      ])
     }),
   )
 
@@ -798,7 +909,7 @@ describe('CodexAdapter', () => {
     Effect.gen(function* () {
       const { peer, events } = yield* open()
       const raw = { additionalDetails: null, misalignment: null }
-      yield* peer.notify('turn/started', { threadId: 'thr_1', turn: stubTurn('turn_1', [], 'inProgress') })
+      yield* started(peer, 'turn_1')
       yield* peer.notify('error', {
         error: { ...raw, message: 'Unauthorized', codexErrorInfo: 'unauthorized' },
         willRetry: false,
@@ -813,34 +924,9 @@ describe('CodexAdapter', () => {
       })
       yield* peer.notify('turn/completed', { threadId: 'thr_1', turn: stubTurn('turn_1', [], 'failed') })
       yield* settle
-      expect(events.at(-1)).toEqual({
-        type: 'turnEnded',
-        threadId: 'thr_1',
-        nativeTurnId: 'turn_1',
-        failure: expect.objectContaining({ class: 'auth' }),
-      })
-    }),
-  )
-
-  it.effect('a failed turn without its own error shows the error Codex reported for it', () =>
-    Effect.gen(function* () {
-      const { peer, events } = yield* open()
-      yield* peer.notify('turn/started', { threadId: 'thr_1', turn: stubTurn('turn_1', [], 'inProgress') })
-      const error = {
-        message: 'Unauthorized',
-        codexErrorInfo: 'unauthorized' as const,
-        additionalDetails: null,
-        misalignment: null,
-      }
-      yield* peer.notify('error', { error, willRetry: false, threadId: 'thr_1', turnId: 'turn_1' })
-      yield* peer.notify('turn/completed', { threadId: 'thr_1', turn: stubTurn('turn_1', [], 'failed') })
-      yield* settle
-      expect(events.at(-1)).toEqual({
-        type: 'turnEnded',
-        threadId: 'thr_1',
-        nativeTurnId: 'turn_1',
-        failure: expect.objectContaining({ class: 'auth' }),
-      })
+      expect(ends(events)).toEqual([
+        expect.objectContaining({ status: 'failed', failure: expect.objectContaining({ class: 'auth' }) }),
+      ])
     }),
   )
 
@@ -876,8 +962,11 @@ describe('CodexAdapter', () => {
         },
         { accept: true, answers: { workspace: 'eva' } },
       )
-      expect(opened.events.find((event) => event.type === 'block')).toMatchObject({
-        block: { kind: 'approval', title: 'Allow notion?', fields: [{ id: 'workspace', label: 'Workspace' }] },
+      expect(upserts(opened.events)[0]?.item).toMatchObject({
+        kind: 'request',
+        request: 'tool_access',
+        subject: 'notion',
+        fields: [{ id: 'workspace', label: 'Workspace' }],
       })
       expect(answer).toEqual({ action: 'accept', content: { workspace: 'eva' }, _meta: null })
       // T3 never touches Codex's elicitation counter; a leaked count pauses its timeouts.
@@ -1040,6 +1129,7 @@ describe('CodexAdapter', () => {
   it.effect('nothing Docs shows names a provider, a model, or a link', () =>
     Effect.gen(function* () {
       const { peer, events } = yield* open()
+      yield* started(peer, 'turn_1')
       const item = (item: CodexRpc.ServerNotificationParamsByMethod['item/completed']['item']) =>
         peer.notify('item/completed', { threadId: 'thr_1', turnId: 'turn_1', item, completedAtMs: 1 })
       const ask = <M extends CodexRpc.ServerRequestMethod>(
@@ -1182,16 +1272,20 @@ describe('CodexAdapter', () => {
       })
       yield* settle
 
-      // Everything a person could read, without the ids and internal tags.
-      // A failure's `detail` is Codex's own text for the log; the page shows only its class's sentence.
-      const hidden = new Set(['id', 'threadId', 'replaces', 'type', 'kind', 'command', 'detail'])
-      const visible = JSON.stringify(events, (key, value: unknown) => (hidden.has(key) ? undefined : value))
+      // Everything a person could read: each item as the page shows it, and the failure's sentence.
+      const blocks = page(events).map(presentItem)
+      const failures = ends(events).flatMap((end) =>
+        end.type === 'turn.ended' && end.failure ? [presentFailure(end.failure)] : [],
+      )
+      const hidden = new Set(['id', 'kind', 'suggestion'])
+      const visible = JSON.stringify([blocks, failures], (key, value: unknown) => (hidden.has(key) ? undefined : value))
       const shown = visible
         .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
         .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
         .replace(/([a-z])(\d)/gi, '$1 $2')
         .replace(/_/g, ' ')
-      expect(events.some((event) => event.type === 'block' && event.block.kind === 'approval')).toBe(true)
+      expect(blocks.some((block) => block.kind === 'approval')).toBe(true)
+      expect(failures).toHaveLength(1)
       // The house list (src/shared/stealth.ts), the gate docsSafe uses, so a word missing there can't hide here.
       expect(stealthViolations(visible)).toEqual([])
       expect(stealthViolations(shown)).toEqual([])

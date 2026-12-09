@@ -17,6 +17,7 @@ import { agentItem, makeFakeCodex, rpcFailure, stubTurn, userItem, type FakeCode
 import { describeFailure } from '../provider/DefectReport'
 import { ProviderTimeoutError } from '../provider/errors'
 import { fromLegacy, type LegacyProviderAdapter } from '../provider/legacyEvents'
+import type { ProviderAdapter } from '../provider/ProviderAdapter'
 import type { Snapshot } from '../shared/model'
 import { layerAdapters, layerLoaders } from './ProviderRegistry'
 import * as Manager from './ProviderSessionManager'
@@ -37,7 +38,7 @@ const setup = (options: FakeCodexOptions = {}, others: { claude?: LegacyProvider
     }).pipe(
       Effect.provide(
         layerAdapters({
-          codex: fromLegacy(CodexAdapter.make(peer.connect)),
+          codex: CodexAdapter.make(peer.connect),
           ...(others.claude ? { claude: fromLegacy(others.claude) } : {}),
         }),
       ),
@@ -90,16 +91,14 @@ const brokenOnce = (peer: ReturnType<typeof makeFakeCodex>, method: string, key:
   let broken = true
   const poison = <T extends object>(name: string, params: T) =>
     name === method && broken ? ((broken = false), throwingOn(params, key, message)) : params
-  return fromLegacy(
-    CodexAdapter.make(
-      Effect.map(peer.connect, (client): CodexAdapter.Client => ({
-        ...client,
-        handleServerNotification: (name, handler) =>
-          client.handleServerNotification(name, (params) => handler(poison(name, params))),
-        handleServerRequest: (name, handler) =>
-          client.handleServerRequest(name, (params) => handler(poison(name, params))),
-      })),
-    ),
+  return CodexAdapter.make(
+    Effect.map(peer.connect, (client): CodexAdapter.Client => ({
+      ...client,
+      handleServerNotification: (name, handler) =>
+        client.handleServerNotification(name, (params) => handler(poison(name, params))),
+      handleServerRequest: (name, handler) =>
+        client.handleServerRequest(name, (params) => handler(poison(name, params))),
+    })),
   )
 }
 const countCalls = (peer: { calls: ReadonlyArray<{ method: string }> }, method: string) =>
@@ -145,7 +144,7 @@ describe('ProviderSessionManager', () => {
       yield* TestClock.adjust('2 hours')
       yield* manager.dispatch({ op: 'openThread', threadId: 'thr_1' })
       const approval = (yield* manager.snapshot).blocks.find((block) => block.kind === 'approval')
-      expect(approval).toMatchObject({ title: 'Run command?', body: 'ls', resolved: null })
+      expect(approval).toMatchObject({ title: 'Suggested command', body: 'ls', resolved: null })
 
       yield* manager.dispatch({
         op: 'resolveApproval',
@@ -282,7 +281,7 @@ describe('ProviderSessionManager', () => {
     Effect.gen(function* () {
       const peer = makeFakeCodex({ reply: null })
       const replyGate = yield* Deferred.make<void>()
-      const codex = fromLegacy(CodexAdapter.make(peer.connect))
+      const codex = CodexAdapter.make(peer.connect)
       const manager = yield* Manager.make({ defaultCwd: () => '/tmp/docs', openExternal: () => Effect.void }).pipe(
         Effect.provide(
           layerAdapters({
@@ -322,7 +321,9 @@ describe('ProviderSessionManager', () => {
       yield* manager.dispatch({ op: 'interrupt', ...doc('thr_1') })
       yield* until(manager, (snapshot) => !snapshot.streaming)
       yield* Deferred.succeed(replyGate, undefined)
-      yield* Fiber.join(replying)
+      // Codex already got a decline when the turn ended, so the late reply is refused.
+      const refused = yield* Effect.flip(Fiber.join(replying))
+      expect(refused.message).toBe('This suggestion is no longer waiting for an answer.')
       expect((yield* manager.snapshot).blocks.find((block) => block.kind === 'approval')).toMatchObject({
         resolved: 'skipped',
         pending: false,
@@ -470,7 +471,7 @@ describe('ProviderSessionManager', () => {
       const peer = makeFakeCodex()
       const codex = CodexAdapter.make(peer.connect)
       let armed = false
-      const flaky: LegacyProviderAdapter = {
+      const flaky: ProviderAdapter = {
         ...codex,
         openSession: Effect.map(codex.openSession, (session) => ({
           ...session,
@@ -478,7 +479,7 @@ describe('ProviderSessionManager', () => {
         })),
       }
       const manager = yield* Manager.make({ defaultCwd: () => '/tmp/docs', openExternal: () => Effect.void }).pipe(
-        Effect.provide(layerAdapters({ codex: fromLegacy(flaky) })),
+        Effect.provide(layerAdapters({ codex: flaky })),
       )
       yield* manager.start('codex')
       yield* until(manager, (snapshot) => snapshot.status === 'ready')
@@ -505,7 +506,7 @@ describe('ProviderSessionManager', () => {
       const peer = makeFakeCodex()
       const codex = CodexAdapter.make(peer.connect)
       let broken = true
-      const flaky: LegacyProviderAdapter = {
+      const flaky: ProviderAdapter = {
         ...codex,
         openSession: Effect.map(codex.openSession, (session) => ({
           ...session,
@@ -514,7 +515,7 @@ describe('ProviderSessionManager', () => {
         })),
       }
       const manager = yield* Manager.make({ defaultCwd: () => '/tmp/docs', openExternal: () => Effect.void }).pipe(
-        Effect.provide(layerAdapters({ codex: fromLegacy(flaky) })),
+        Effect.provide(layerAdapters({ codex: flaky })),
       )
       yield* manager.start('codex')
       yield* until(manager, (snapshot) => snapshot.status === 'ready')
@@ -588,14 +589,14 @@ describe('ProviderSessionManager', () => {
       const peer = makeFakeCodex()
       const codex = CodexAdapter.make(peer.connect)
       let broken = true
-      const flaky: LegacyProviderAdapter = {
+      const flaky: ProviderAdapter = {
         ...codex,
         openSession: Effect.map(codex.openSession, (session) =>
           broken ? ((broken = false), { ...session, events: Stream.die(new Error('bad frame')) }) : session,
         ),
       }
       const manager = yield* Manager.make({ defaultCwd: () => '/tmp/docs', openExternal: () => Effect.void }).pipe(
-        Effect.provide(layerAdapters({ codex: fromLegacy(flaky) })),
+        Effect.provide(layerAdapters({ codex: flaky })),
       )
       yield* manager.start('codex')
       const lost = yield* until(manager, (snapshot) => snapshot.error !== null)
@@ -615,35 +616,30 @@ describe('ProviderSessionManager', () => {
     }).pipe(Effect.provide(layer))
   })
 
-  it.effect('a recovered retry clears its banner, but never a newer notice that replaced it', () =>
+  it.effect("a retry shows a notice in the document until the answer resumes, never Codex's words", () =>
     Effect.gen(function* () {
       const { peer, manager } = yield* setup()
-      const retry = peer.notify('error', {
-        error: { message: 'Reconnecting… 1/5', codexErrorInfo: null, additionalDetails: null, misalignment: null },
+      yield* manager.dispatch({ op: 'openThread', threadId: 'thr_1' })
+      yield* peer.notify('error', {
+        error: {
+          message: 'Reconnecting to chatgpt.com… 1/5',
+          codexErrorInfo: null,
+          additionalDetails: null,
+          misalignment: null,
+        },
         willRetry: true,
         threadId: 'thr_1',
         turnId: 'turn_1',
       })
-      const answer = peer.notify('item/agentMessage/delta', {
-        threadId: 'thr_1',
-        turnId: 'turn_1',
-        itemId: 'a1',
-        delta: 'Hi',
-      })
-      const banner = manager.snapshot.pipe(Effect.map((snapshot) => snapshot.error))
-
-      yield* retry
       yield* settle
-      expect(yield* banner).toBe('Reconnecting… 1/5')
-      yield* answer
+      const notices = manager.snapshot.pipe(
+        Effect.map((snapshot) => snapshot.blocks.filter((block) => block.kind === 'callout')),
+      )
+      expect(yield* notices).toMatchObject([{ title: 'Trying again', body: '1/5' }])
+      expect((yield* manager.snapshot).error).toBeNull()
+      yield* peer.notify('item/agentMessage/delta', { threadId: 'thr_1', turnId: 'turn_1', itemId: 'a1', delta: 'Hi' })
       yield* settle
-      expect(yield* banner).toBeNull()
-
-      yield* retry
-      yield* peer.notify('warning', { message: 'This folder is read-only.' })
-      yield* answer
-      yield* settle
-      expect(yield* banner).toBe('This folder is read-only.')
+      expect(yield* notices).toEqual([])
     }),
   )
 
@@ -725,7 +721,7 @@ describe('ProviderSessionManager', () => {
         const manager = yield* Manager.make({ defaultCwd: () => '/tmp/docs', openExternal: () => Effect.void }).pipe(
           Effect.provide(
             layerLoaders({
-              codex: () => Promise.resolve(fromLegacy(CodexAdapter.make(peer.connect))),
+              codex: () => Promise.resolve(CodexAdapter.make(peer.connect)),
               opencode: () => Promise.reject(new Error('unused')),
               claude: () =>
                 claudeLoads++ === 0
@@ -1160,7 +1156,7 @@ describe('ProviderSessionManager: turns', () => {
   it.effect('a Stop between the page opening the turn and the session taking the send keeps it unsent', () =>
     Effect.gen(function* () {
       const peer = makeFakeCodex({ reply: null })
-      const codex = fromLegacy(CodexAdapter.make(peer.connect))
+      const codex = CodexAdapter.make(peer.connect)
       const gate = yield* Deferred.make<void>()
       let held = true
       const manager = yield* Manager.make({ defaultCwd: () => '/tmp/docs', openExternal: () => Effect.void }).pipe(
@@ -1209,7 +1205,7 @@ describe('ProviderSessionManager: turns', () => {
   it.effect('a stop that times out is left to the deadline, not put back to running', () =>
     Effect.gen(function* () {
       const peer = makeFakeCodex({ reply: null })
-      const codex = fromLegacy(CodexAdapter.make(peer.connect))
+      const codex = CodexAdapter.make(peer.connect)
       const manager = yield* Manager.make({ defaultCwd: () => '/tmp/docs', openExternal: () => Effect.void }).pipe(
         Effect.provide(
           layerAdapters({
