@@ -440,6 +440,8 @@ export function make(
           live.turn = null
           live.prompt = null
           if (turnId !== null && outcome) yield* endTurn(live.threadId, turnId, outcome)
+          // A turn left to the caller already ended in the tracker (a Stop never confirmed).
+          else if (turnId !== null) stopped.delete(turnId)
           yield* expireApprovals(live.threadId, 'closed')
         })
 
