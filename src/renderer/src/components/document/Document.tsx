@@ -1,13 +1,15 @@
-import { memo, useCallback, useEffect, useRef } from 'react'
+import { memo, useCallback, useEffect, useRef, useState, type ComponentProps } from 'react'
 
 import type { Snapshot } from '../../../../shared/model'
-import { dispatch, useBlock, useBlockRows } from '../../session-bridge'
+import { dispatch, useBlock, useBlockRows, useSnapshotSelector } from '../../session-bridge'
 import { BlockFallback, RenderErrorBoundary } from '../layout/RenderErrorBoundary'
 import { SparkIcon } from '../ui/Icons'
 import { BlockView } from './BlockView'
+import { CommentsRail, hasPendingSuggestion } from './CommentsRail'
 import { Composer } from './Composer'
 import { inOutputView, useOutline, type OutlineEntry } from './outline'
 import { Paper } from './Paper'
+import { Ruler, VerticalRuler } from './Rulers'
 import { Tabs } from './Tabs'
 import { useFollowBottom } from './useFollowBottom'
 import { useKeepPlace } from './useKeepPlace'
@@ -38,8 +40,12 @@ export function Document({
   const rows = useProgressiveRows(visibleRows.length)
   // The composer waits for the last rows, so it never shows mid-document while a long one opens.
   const allRows = rows >= visibleRows.length
+  // A pending suggestion's card goes in the comments rail, which folds the tabs panel when it needs the room.
+  const hasCards = useSnapshotSelector(hasPendingSuggestion)
+  const [crowded, setCrowded] = useState(false)
 
   const scrollRef = useRef<HTMLDivElement>(null)
+  const paperRef = useRef<HTMLElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   const endRef = useRef<HTMLDivElement>(null)
   const { release } = useFollowBottom({
@@ -85,13 +91,14 @@ export function Document({
   )
 
   return (
-    <div className="workspace" data-testid="document" ref={scrollRef}>
+    // has-cards makes room for the rail (approvals.css) without a :has() over the document.
+    <div className={hasCards ? 'workspace has-cards' : 'workspace'} data-testid="document" ref={scrollRef}>
       <div className="doc-layout">
         <VerticalRuler />
-        <Outline outputOnly={outputOnly} onNew={onNew} onJump={jumpTo} />
+        <Outline outputOnly={outputOnly} onNew={onNew} onJump={jumpTo} autoCollapse={hasCards && crowded} />
         <div className="paper-col">
           <Ruler />
-          <Paper>
+          <Paper paperRef={paperRef}>
             {snap.hasOlder ? (
               <button
                 type="button"
@@ -118,6 +125,7 @@ export function Document({
             <div className="paper-end" ref={endRef} aria-hidden="true" />
           </Paper>
         </div>
+        <CommentsRail flowRef={contentRef} onCrowded={setCrowded} />
       </div>
       {/* Docs' floating spark pill; while an answer streams, a click stops it. */}
       <div className="spark-wrap">
@@ -147,16 +155,8 @@ export function Document({
 const JUMP_SETTLE_MS = 3000
 
 /** The "Document tabs" panel, subscribed to the outline so a heading re-renders only the panel. */
-function Outline({
-  outputOnly,
-  onNew,
-  onJump,
-}: {
-  outputOnly: boolean
-  onNew: () => void
-  onJump: (entry: OutlineEntry) => void
-}) {
-  return <Tabs onNew={onNew} entries={useOutline(outputOnly)} onJump={onJump} />
+function Outline({ outputOnly, ...props }: { outputOnly: boolean } & Omit<ComponentProps<typeof Tabs>, 'entries'>) {
+  return <Tabs {...props} entries={useOutline(outputOnly)} />
 }
 
 /** One block on the page. It reads its own block, so a delta to another block never renders it. */
@@ -180,38 +180,3 @@ const BlockRow = memo(function BlockRow({ id, streaming }: { id: string; streami
 })
 // The build renames a function expression that shadows its binding (`BlockRow2`); name it for DevTools and tests.
 BlockRow.displayName = 'BlockRow'
-
-const INCHES = [-1, 1, 2, 3, 4, 5, 6, 7]
-
-/**
- * Docs' horizontal ruler over the page: inches count from the left margin,
- * the margins are shaded, and blue markers sit at both indents. Decorative.
- */
-function Ruler() {
-  return (
-    <div className="ruler" aria-hidden="true">
-      <div className="ruler-track">
-        {INCHES.map((inch) => (
-          <span key={inch} className="ruler-num" style={{ left: 96 + inch * 96 }}>
-            {Math.abs(inch)}
-          </span>
-        ))}
-        <i className="ruler-indent ruler-indent-left" />
-        <i className="ruler-indent ruler-indent-right" />
-      </div>
-    </div>
-  )
-}
-
-/** The vertical ruler along the left edge of the editor. Decorative. */
-function VerticalRuler() {
-  return (
-    <div className="vruler" aria-hidden="true">
-      {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((inch) => (
-        <span key={inch} className="vruler-num" style={{ top: 96 + inch * 96 }}>
-          {inch}
-        </span>
-      ))}
-    </div>
-  )
-}
