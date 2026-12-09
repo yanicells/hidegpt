@@ -142,12 +142,12 @@ function approvalText(block: ApprovalBlock): { title: string; body: string } {
 
 /** Today's adapter sentences by failure class, with the class's Docs sentence. */
 const FAILURES: ReadonlyArray<readonly [RegExp, string]> = [
-  [/did not answer in [\d.]+ s/i, 'Docs is taking longer than usual. Try again, or use Tools → Refresh.'],
+  [/did not answer in [\d.]+ s/i, 'Docs is taking longer than usual. Try again, or choose Refresh.'],
   [/stopped unexpectedly/i, 'Docs lost its connection and is reconnecting.'],
   [/is not installed \(Docs could not run/i, 'This account isn’t set up on this computer yet.'],
   [
     /signs in outside Docs|has no model providers set up/i,
-    'This account signs in outside Docs. Sign in, then use Tools → Refresh.',
+    'This account signs in outside Docs. Sign in, then choose Refresh.',
   ],
   [
     /is open in ChatGPT or another window/i,

@@ -22,6 +22,7 @@ import {
   ProviderRequestError,
   type ProviderError,
   ProviderTimeoutError,
+  type Rejection,
 } from '../provider/errors'
 import { logDefects, newReportId, reportDefect } from '../provider/DefectReport'
 import type { ProcessSupervisor } from '../provider/ProcessSupervisor'
@@ -160,7 +161,9 @@ const request = <A>(operation: string, run: (signal: AbortSignal) => Promise<A>,
     }),
   )
 
-const rejected = (operation: string, detail: string) => new ProviderRequestError({ provider, operation, detail })
+/** A request refused here, or one the server answered without a usable error; the page words it by `reason`. */
+const rejected = (operation: string, reason: Rejection) =>
+  new ProviderRequestError({ provider, operation, detail: reason, reason })
 const streamLost = (detail: string) => new ProcessExitedError({ provider, code: null, signal: null, stderr: detail })
 
 /**
@@ -853,7 +856,7 @@ export function make(connect: Connect): ProviderAdapter {
         send: (threadId, input, settings) =>
           Effect.gen(function* () {
             const model = settings.model ? splitModelKey(settings.model) : null
-            if (!model) return yield* Effect.fail(rejected('session.prompt_async', 'Pick a model first.'))
+            if (!model) return yield* Effect.fail(rejected('session.prompt_async', 'no_model'))
             const skill = input.skill
               ? (skillBodies.get(input.skill.name) ?? { location: input.skill.path, content: '' })
               : null
@@ -871,7 +874,7 @@ export function make(connect: Connect): ProviderAdapter {
                   : []),
                 ...input.images.map(imagePart),
               ],
-              catch: () => rejected('session.prompt_async', 'Docs could not read an attached file.'),
+              catch: () => rejected('session.prompt_async', 'attachment_unreadable'),
             })
             const state = liveOf(threadId)
             state.own.add(input.clientId)
@@ -910,8 +913,7 @@ export function make(connect: Connect): ProviderAdapter {
         respond: (_threadId, approvalId, reply) =>
           Effect.gen(function* () {
             const pending = approvals.get(approvalId)
-            if (!pending)
-              return yield* Effect.fail(rejected('respond', 'This request is no longer waiting for an answer.'))
+            if (!pending) return yield* Effect.fail(rejected('respond', 'request_gone'))
             const directory = dir(pending.sessionId) ?? dir(climb(pending.sessionId))
             const requestID = pending.requestId
             answered.add(requestID)
@@ -938,7 +940,7 @@ export function make(connect: Connect): ProviderAdapter {
             // The server answers `false` when the request already settled or never existed.
             if (taken.data !== true) {
               answered.delete(requestID)
-              return yield* Effect.fail(rejected('respond', 'OpenCode did not take that answer. Try again.'))
+              return yield* Effect.fail(rejected('respond', 'answer_refused'))
             }
             approvals.delete(approvalId)
           }),
@@ -963,12 +965,7 @@ export function make(connect: Connect): ProviderAdapter {
               client.project.current({ directory: cwd }, opts(signal)),
             )
             if (current.data.id === 'global') {
-              return yield* Effect.fail(
-                rejected(
-                  'project.update',
-                  'Choose a Git project folder. Other folders can be used with “Choose folder” when creating a document.',
-                ),
-              )
+              return yield* Effect.fail(rejected('project.update', 'needs_git_folder'))
             }
             yield* request('project.update', (signal) =>
               client.project.update({ projectID: current.data.id, directory: cwd, name }, opts(signal)),

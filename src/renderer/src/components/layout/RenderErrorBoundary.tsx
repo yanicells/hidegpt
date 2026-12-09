@@ -54,7 +54,7 @@ export function reportRenderError(error: unknown): void {
 export function BlockFallback() {
   return (
     <p className="render-error" role="note" data-testid="block-error">
-      This part of the document couldn't be displayed.
+      This part of the document couldn’t be displayed.
     </p>
   )
 }
@@ -64,7 +64,7 @@ export function PageFallback() {
   return (
     <div className="page-error" role="alert">
       <h1>Something went wrong</h1>
-      <p>Docs couldn't display this page. Reload to keep working.</p>
+      <p>Docs couldn’t display this page. Reload to keep working.</p>
       <button type="button" className="outlined-button" onClick={() => window.location.reload()}>
         Reload
       </button>

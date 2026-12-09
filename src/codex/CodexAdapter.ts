@@ -44,6 +44,7 @@ import {
   codexFailure,
   docsSafe,
   formatCodexError,
+  isWriterConflict,
   isHiddenReply,
   itemToBlock,
   type McpServer,
@@ -114,7 +115,12 @@ export function exitError(error: CodexError.CodexAppServerError): ProcessExitedE
 
 function requestError(method: string, error: CodexError.CodexAppServerError): ProviderError {
   if (error._tag === 'CodexAppServerRequestError') {
-    return new ProviderRequestError({ provider: 'codex', operation: method, detail: formatCodexError(error.message) })
+    return new ProviderRequestError({
+      provider: 'codex',
+      operation: method,
+      detail: formatCodexError(error.message),
+      ...(isWriterConflict(error.code, error.errorMessage) ? { reason: 'open_elsewhere' as const } : {}),
+    })
   }
   if (error._tag === 'CodexAppServerProtocolParseError') {
     return new ProviderRequestError({

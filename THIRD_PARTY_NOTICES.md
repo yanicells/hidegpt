@@ -247,7 +247,13 @@ Adapted from T3 Code commits 8a14762c and 5c6f2f12; each item says which.
     `packages/provider-core/src/server/ProviderAdapter.ts` and the failure
     classes of `packages/contracts/src/orchestrationV2.ts`;
     `src/provider/failure.ts`, redaction and bounding from
-    `packages/provider-core/src/server/failure.ts`; and
+    `packages/provider-core/src/server/failure.ts`; the typed refusal reasons
+    (`Rejection` in `src/provider/errors.ts`) and the curated page sentence for
+    every error (`presentError` in `src/main/session/present.ts`), never the
+    provider's own text, from that file's `ProviderAdapterFailureReason` and
+    `curatedCauseMessages`; Codex's writer-conflict check (`isWriterConflict` in
+    `src/codex/mapping.ts`) from `isCodexActiveWriterError` in
+    `apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts`; and
     `src/provider/turnTracker.ts`, the pending-turn registration (`pendingRootTurns`,
     `registerRootTurn`) from
     `apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts`.

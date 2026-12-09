@@ -15,7 +15,7 @@ import type {
   LegacyProviderSession as ProviderSession,
 } from '../provider/legacyEvents'
 import type { ProcessSupervisor, SpawnOptions } from '../provider/ProcessSupervisor'
-import { presentFailure } from '../main/session/present'
+import { presentError, presentFailure } from '../main/session/present'
 import type { Block } from '../shared/model'
 import { stealthViolations } from '../shared/stealth'
 import type * as CodexRpc from '../vendor/effect-codex-app-server/rpc.ts'
@@ -220,12 +220,13 @@ describe('CodexAdapter', () => {
     Effect.gen(function* () {
       const { session } = yield* open({
         handlers: {
-          'thread/resume': () => Effect.fail(rpcFailure('thread-store conflict: thr_1 already has an active writer')),
+          'thread/resume': () =>
+            Effect.fail(rpcFailure('thread-store conflict: thr_1 already has an active writer', -32600)),
         },
       })
       const error = yield* Effect.flip(session.openThread('thr_1'))
-      expect(error._tag).toBe('ProviderRequestError')
-      expect(error.message).toBe('This document is open in another window. Close it there, then open it here.')
+      expect(error).toMatchObject({ _tag: 'ProviderRequestError', reason: 'open_elsewhere' })
+      expect(presentError(error)).toBe('This document is open in another window. Close it there, then open it here.')
     }),
   )
 

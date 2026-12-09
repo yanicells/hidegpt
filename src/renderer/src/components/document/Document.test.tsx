@@ -71,7 +71,7 @@ describe('Document', () => {
     expect(row('u1')).toHaveTextContent('Why is the sky blue?')
     expect(row('a2')).toHaveTextContent('Rayleigh scattering.')
     const placeholder = screen.getByTestId('block-error')
-    expect(placeholder).toHaveTextContent("This part of the document couldn't be displayed.")
+    expect(placeholder).toHaveTextContent('This part of the document couldn’t be displayed.')
     // The row stays on the page, so the outline can still jump to it.
     expect(row('a1')).toContainElement(placeholder)
     expect(screen.getByRole('textbox')).toBeInTheDocument()

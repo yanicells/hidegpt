@@ -222,7 +222,7 @@ describe('OpenCodeAdapter', () => {
       yield* until(() => events.some((event) => event.type === 'block' && event.block.kind === 'approval'))
 
       const failed = yield* Effect.flip(session.respond(SESSION, 'approval-per_2', { accept: true, answers: {} }))
-      expect(failed.message).toBe('OpenCode did not take that answer. Try again.')
+      expect(failed).toMatchObject({ _tag: 'ProviderRequestError', reason: 'answer_refused' })
       fake.replyResult = true
       yield* session.respond(SESSION, 'approval-per_2', { accept: true, answers: {} })
       expect(requested(fake, 'POST', '/permission/per_2/reply')).toHaveLength(2)
@@ -394,7 +394,7 @@ describe('OpenCodeAdapter', () => {
       yield* until(() => events.some((event) => event.type === 'notice'))
       const notice = events.find((event) => event.type === 'notice')
       const reportId =
-        /^This account signs in outside Docs\. Sign in, then use Tools → Refresh\. \(Report ([0-9a-f]{8})\)$/.exec(
+        /^This account signs in outside Docs\. Sign in, then choose Refresh\. \(Report ([0-9a-f]{8})\)$/.exec(
           notice?.type === 'notice' ? notice.message : '',
         )?.[1]
       expect(reportId).toBeDefined()
@@ -470,7 +470,7 @@ describe('OpenCodeAdapter', () => {
       expect(requested(fake, 'POST', '/question/que_2/reject')).toHaveLength(1)
       // A second answer for the same request is refused locally.
       const again = yield* Effect.flip(session.respond(SESSION, 'approval-per_3', { accept: true, answers: {} }))
-      expect(again.message).toMatch(/no longer waiting/)
+      expect(again).toMatchObject({ reason: 'request_gone' })
     }),
   )
 

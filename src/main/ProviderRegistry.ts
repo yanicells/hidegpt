@@ -40,7 +40,8 @@ const fromLoaders = (loaders: Loaders) =>
                 new ProviderRequestError({
                   provider: id,
                   operation: 'load',
-                  detail: `Docs could not load ${providerLabel(id)}. Docs saved a report.`,
+                  detail: `Docs could not load ${providerLabel(id)}.`,
+                  reason: 'library_unavailable',
                 }),
               ),
             ),
