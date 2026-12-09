@@ -75,6 +75,7 @@ commits per scroll, not a small one.
 | `session.ipc_kb`                                   | every byte sent to the window over the session                              |
 | `static.main_js_kb`, `static.renderer_entry_js_kb` | main's bundle and the renderer code loaded before first paint               |
 | `static.renderer_css_kb`                           | all the renderer's CSS (a ratchet: its max only goes down)                  |
+| `static.renderer_woff_files`                       | `.woff` files in the build, which Electron never loads (cap 0)              |
 
 `stream300.renders_per_commit_p50` is the gate for renders per streamed frame. The median
 commit ignores the few heavy ones that make `stream300.renders` move, and read 7 in every
@@ -96,8 +97,23 @@ gate; a streaming phase's count moved by half between runs and is not traced.
 ### Overrides
 
 A metric in `budgets.json` can set its own `headroom` (instead of 10%), `slack` (instead
-of 2), `cap`, an absolute max that the 10% rule never goes above, and `ratchet`, which
-keeps `--update` from ever raising its max. `--update` keeps all four.
+of 2), `cap`, an absolute max that the 10% rule never goes above, `ratchet`, which keeps
+`--update` from ever raising its max, and `waiting`, a PR that meets the budget. `--update`
+keeps all five.
+
+A metric `waiting` on a PR is checked and shown, but does not fail the check: its row
+reads `waiting on #88: OVER ITS CAP of 500 by 69.9`, and the check names the PR. Once that
+PR merges, remove `waiting` and run `pnpm bench:check --update`; from then on the budget
+fails like any other. Two budgets wait today:
+
+| Metric                        | Budget     | Waiting on | Today (base ed74b34) |
+| ----------------------------- | ---------- | ---------- | -------------------- |
+| `static.renderer_entry_js_kb` | cap 500 KB | B3 (#88)   | 569.9 KB             |
+| `static.renderer_woff_files`  | cap 0      | B2 (#91)   | 36 files             |
+
+`static.renderer_woff_files` counts the `.woff` files in `out/renderer`. Electron loads
+woff2, so a `.woff` is dead weight; B2 removes all of them, and nothing else would notice
+them coming back (with B2 in, dropping its `woff2Only()` from `electron.vite.config.ts` brings back 36).
 
 A ratchet is for a size that may grow a little but should never be re-baselined upward
 without a decision. `static.renderer_css_kb` is one: all the renderer's CSS, uncompressed,
@@ -111,8 +127,8 @@ A cap is for a size a change brought down to a target, where 10% would let the g
 A metric over its cap reads `OVER ITS CAP of 500 by 1.1 (a target set by hand)` in the
 table, and the check ends with what to do: cut the bundle, or raise `cap` and say why.
 
-`static.renderer_entry_js_kb` gets a cap of 500 (the B3 target) once B3 (#88) merges:
-pending until then, since today's entry (570 KB) is over it. The cap is checked against
+`static.renderer_entry_js_kb` has a cap of 500 (the B3 target), waiting on B3 (#88)
+since today's entry (570 KB) is over it. The cap is checked against
 the renderer JS the window loads before first paint: every `.js` file that
 `out/renderer/index.html` names (the entry script and its modulepreloads), summed
 uncompressed, in KiB (bytes / 1024). Lazy chunks do not count. B3 measures 494.0 KB alone;
