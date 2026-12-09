@@ -30,10 +30,21 @@ const HOMES = new Map<string, string>([
   ),
 ])
 
-/** Module specifiers that resolve to one of those files ('../ui/MaterialIcon', './ToolbarTools'). */
+/** Module specifiers that resolve to one of those files ('../ui/MaterialIcon', './ToolbarTools.js'). */
 const homeModule = new RegExp(
-  `(^|/)(${[...new Set(HOMES.values())].map((file) => file.replace(/^.*\//, '').replace(/\.tsx$/, '')).join('|')})$`,
+  `(^|/)(${[...new Set(HOMES.values())].map((file) => file.replace(/^.*\//, '').replace(/\.tsx$/, '')).join('|')})(\\.[jt]sx?)?$`,
 )
+
+/** A property key's text: `icon`, `'icon'` or `['icon']`; undefined for a computed key that isn't a literal. */
+function keyText(name: ts.Node): string | undefined {
+  if (ts.isIdentifier(name) || ts.isPrivateIdentifier(name) || ts.isStringLiteralLike(name)) return name.text
+  return ts.isComputedPropertyName(name) ? keyText(name.expression) : undefined
+}
+
+/** Whether an assignment target is an `icon` field: `x.icon` or `x['icon']`. */
+const isIconField = (node: ts.Node) =>
+  (ts.isPropertyAccessExpression(node) && node.name.text === 'icon') ||
+  (ts.isElementAccessExpression(node) && keyText(node.argumentExpression) === 'icon')
 
 /**
  * Splits a name expression into the string literals it can evaluate to and the
@@ -138,9 +149,12 @@ function isForward(read: ts.Node, file: string): boolean {
 /**
  * Every Material Symbol some renderer sources draw, as `name@opsz`, read from the
  * source: each `<MIcon>`'s name and size, plus the names forwarded through props and
- * `icon` fields. `unresolved` lists the sites the scan can't evaluate. It is a syntactic
- * scan, so it trusts one thing: every `icon` field is written in the renderer as an
- * `icon:` property or `icon=` attribute (none comes from data or from outside it).
+ * `icon` fields. `unresolved` lists the sites the scan can't evaluate. An `icon` field
+ * may be written as a property (`icon:`, `'icon':`, `['icon']:`), an assignment
+ * (`x.icon =`, `x['icon'] =`) or an `icon=` attribute; class members and accessors
+ * named `icon` fail. It is a syntactic scan, so it trusts what it can't see: icon
+ * values from data (`JSON.parse(...) as Item[]`) and non-literal computed keys
+ * (`{ [key]: ... }`). Neither exists in the renderer today.
  */
 function scan(sources: Array<{ file: string; text: string }>) {
   const drawn = new Set<string>()
@@ -208,9 +222,26 @@ function scan(sources: Array<{ file: string; text: string }>) {
             forward(value, prop)
           }
         }
-      } else if (ts.isPropertyAssignment(node) && node.name.getText(source) === 'icon') {
+      } else if (ts.isPropertyAssignment(node) && keyText(node.name) === 'icon') {
         forward(node.initializer, 'icon')
-      } else if (ts.isShorthandPropertyAssignment(node) && node.name.text === 'icon') {
+      } else if (ts.isBinaryExpression(node) && isIconField(node.left)) {
+        const kind = node.operatorToken.kind
+        const plain = [
+          ts.SyntaxKind.EqualsToken,
+          ts.SyntaxKind.QuestionQuestionEqualsToken,
+          ts.SyntaxKind.BarBarEqualsToken,
+        ].includes(kind)
+        if (plain) forward(node.right, 'icon')
+        else if (kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment) {
+          unresolved.push(`${where(node)} icon`)
+        }
+      } else if (
+        (ts.isShorthandPropertyAssignment(node) ||
+          ts.isPropertyDeclaration(node) ||
+          ts.isAccessor(node) ||
+          ts.isMethodDeclaration(node)) &&
+        keyText(node.name) === 'icon'
+      ) {
         unresolved.push(`${where(node)} icon`)
       }
       ts.forEachChild(node, visit)
@@ -280,6 +311,80 @@ describe('the icon scan', () => {
        export const Tools = () => <ToolButton {...SPELL} onClick={() => {}} />`,
     )
     expect(result.unresolved).toEqual(['components/document/Toolbar.tsx:3 spread props'])
+  })
+
+  // Each form writes 'apps' into an `icon` field that an MIcon reads.
+  const READ = `export const R = (x: { icon: 'apps' }) => <MIcon name={x.icon} />`
+  it.each([
+    ['an assignment', `declare const x: { icon: string }; if (x) x.icon = 'apps'`],
+    ['an element assignment', `declare const x: { icon: string }; x['icon'] ??= 'apps'`],
+    ['a quoted key', `export const row = { 'icon': 'apps' }`],
+    ['a computed key', `export const row = { ['icon']: 'apps' }`],
+  ])('collects icon names written as %s', (_, code) => {
+    expect(one('components/document/Rows.tsx', `${code}; ${READ}`)).toEqual({ drawn: ['apps@20'], unresolved: [] })
+  })
+
+  // One line each, so every site is on line 1.
+  it.each([
+    [
+      'a reassigned forwarded prop',
+      'document/ToolbarTools',
+      `function Decor({ name }: P) { name = 'apps'; return <MIcon name={name} /> }`,
+      'name',
+    ],
+    [
+      'a shadowed forwarded prop',
+      'document/ToolbarTools',
+      `function Decor({ name }: P) { { const name = 'apps'; return <MIcon name={name} /> } }`,
+      'name',
+    ],
+    [
+      'a prop of a function not in FORWARDERS',
+      'document/ToolbarTools',
+      `function Stray({ name }: P) { return <MIcon name={name} /> }`,
+      'name',
+    ],
+    ['an alias of a forwarder', 'document/Toolbar', `const B = ToolButton`, 'ToolButton used outside a JSX tag'],
+    [
+      'export * from a forwarder module',
+      'document/Toolbar',
+      `export * from './ToolbarTools'`,
+      './ToolbarTools reached other than by a named import',
+    ],
+    [
+      'import() of MaterialIcon.js',
+      'home/Glyphs',
+      `const m = import('../ui/MaterialIcon.js')`,
+      '../ui/MaterialIcon.js reached other than by a named import',
+    ],
+    [
+      'a namespace import of a forwarder module',
+      'document/Toolbar',
+      `import * as T from './ToolbarTools'`,
+      './ToolbarTools reached other than by a named import',
+    ],
+    ['a forwarder looked up by name', 'document/Toolbar', `const key = 'ToolButton'`, 'ToolButton looked up by name'],
+    ['an icon shorthand', 'home/Rows', `const icon = 'apps'; export const row = { icon }`, 'icon'],
+    ['an icon class field', 'home/Rows', `class Row { readonly icon = 'apps' }`, 'icon'],
+    ['an icon getter', 'home/Rows', `export const row = { get icon() { return 'apps' } }`, 'icon'],
+    ['a compound icon assignment', 'home/Rows', `declare const x: { icon: string }; x.icon += 's'`, 'icon'],
+    [
+      'an aliased MIcon import',
+      'home/Rows',
+      `import { MIcon as Glyph } from '../ui/MaterialIcon'`,
+      'MIcon used outside a JSX tag',
+    ],
+    [
+      'an MIcon defined outside MaterialIcon.tsx',
+      'home/Rows',
+      `function MIcon() { return null }`,
+      'MIcon used outside a JSX tag',
+    ],
+    ['an icon value that is not a literal', 'home/Rows', `export const row = { icon: pick() }`, 'icon'],
+    ['a size that is not a literal', 'home/Rows', `export const G = () => <MIcon name="apps" size={s} />`, 'size'],
+  ])('rejects %s', (_, dir, code, reason) => {
+    const file = `components/${dir}.tsx`
+    expect(one(file, code).unresolved).toEqual([`${file}:1 ${reason}`])
   })
 
   it('rejects a namespace import of MaterialIcon', () => {
