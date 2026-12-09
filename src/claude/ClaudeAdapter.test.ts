@@ -316,6 +316,8 @@ describe('ClaudeAdapter', () => {
         })
       expect(yield* fails({ api_error_status: 401 })).toBe('auth')
       expect(yield* fails({}, 'billing_error')).toBe('auth')
+      // A sign-in failure wins over rate-limit evidence.
+      expect(yield* fails({ api_error_status: 429 }, 'authentication_failed')).toBe('auth')
       expect(yield* fails({ api_error_status: 529 })).toBe('provider_error')
       expect(yield* fails({ terminal_reason: 'api_error' })).toBe('provider_error')
       expect(yield* fails({ terminal_reason: 'prompt_too_long' })).toBe('validation_error')

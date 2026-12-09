@@ -549,8 +549,9 @@ function classOf(message: SDKResultMessage, state: StreamState): FailureClass {
   const reason = message.terminal_reason
   // `blocking_limit` is a usage limit only with rate-limit evidence; otherwise the context is full.
   const limited = notice === 'rate_limit' || state.resetAt !== null
-  if (limited || status === 429 || message.subtype === 'error_max_budget_usd') return 'usage_limit'
+  // A sign-in failure wins over rate-limit evidence: signing in again is what helps (T3-C:10809-10812).
   if ((notice && AUTH_ERRORS.has(notice)) || status === 401 || status === 403) return 'auth'
+  if (limited || status === 429 || message.subtype === 'error_max_budget_usd') return 'usage_limit'
   if ((notice && PROVIDER_ERRORS.has(notice)) || (status !== undefined && status >= 500)) return 'provider_error'
   if (reason === 'api_error' || reason === 'model_error') return 'provider_error'
   if (notice && VALIDATION_ERRORS.has(notice)) return 'validation_error'
