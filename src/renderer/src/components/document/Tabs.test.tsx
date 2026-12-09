@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { Block } from '../../../../shared/model'
 import { outlineEntries } from './outline'
-import { Tabs } from './Tabs'
+import { Tabs, useTabsPanel } from './Tabs'
 
 // The browser calls the observers when something crosses the reading line (rows and
 // headings) or the end comes into view; the tests call them by hand.
@@ -86,7 +86,7 @@ const blocks: Block[] = [
 function mount(rendered = blocks.length) {
   render(
     <div className="workspace">
-      <Tabs entries={outlineEntries(blocks)} onNew={() => {}} onJump={() => {}} />
+      <Panel entries={outlineEntries(blocks)} />
       <div className="paper-flow">
         {blocks.slice(0, rendered).map((block) => (
           <div key={block.id} data-block={block.id}>
@@ -189,9 +189,7 @@ describe('document tabs active item', () => {
 })
 
 describe('Tabs auto-collapse', () => {
-  const panel = (autoCollapse: boolean) => (
-    <Tabs entries={[]} onNew={() => undefined} onJump={() => undefined} autoCollapse={autoCollapse} />
-  )
+  const panel = (autoCollapse: boolean) => <Panel entries={[]} autoCollapse={autoCollapse} />
   const collapsed = () => screen.getByTestId('outline').classList.contains('collapsed')
 
   it('folds away while cards need the room, without losing the person’s choice', () => {
@@ -230,3 +228,9 @@ describe('Tabs auto-collapse', () => {
     elsewhere.remove()
   })
 })
+
+/** The panel with its open state held above it, as Document holds it. */
+function Panel({ entries, autoCollapse }: { entries: ReturnType<typeof outlineEntries>; autoCollapse?: boolean }) {
+  const panel = useTabsPanel(autoCollapse)
+  return <Tabs entries={entries} onNew={() => {}} onJump={() => {}} panel={panel} />
+}

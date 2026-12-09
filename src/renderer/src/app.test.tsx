@@ -891,6 +891,8 @@ describe('failures and replies', () => {
     const { push } = mount({ status: 'error', error: 'Docs couldn’t reach this library.' })
     await user.click(screen.getByTestId('error-dismiss'))
     expect(screen.queryByTestId('error-banner')).toBeNull()
+    // banners.css keys the composer's scroll padding off a lane with no children.
+    expect(document.querySelector('.snackbar-lane')).toBeEmptyDOMElement()
     // The same error on the next snapshot is the same occurrence, so it stays dismissed.
     push({ loadingOlder: false })
     expect(screen.queryByTestId('error-banner')).toBeNull()

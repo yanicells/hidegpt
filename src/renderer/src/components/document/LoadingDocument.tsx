@@ -3,7 +3,7 @@ import { SparkIcon } from '../ui/Icons'
 import type { OutlineEntry } from './outline'
 import { PAGE_HEIGHT } from './pages'
 import { Ruler, VerticalRuler } from './Rulers'
-import { Tabs } from './Tabs'
+import { Tabs, useTabsPanel } from './Tabs'
 
 const NO_ENTRIES: ReadonlyArray<OutlineEntry> = []
 const noJump = () => {}
@@ -32,11 +32,16 @@ export function openingSnapshot(snap: Snapshot): Snapshot {
  * logo goes back Home, which cancels the open.
  */
 export function LoadingDocument({ onNew }: { onNew: () => void }) {
+  const tabs = useTabsPanel()
   return (
-    <div className="workspace" aria-busy="true" data-testid="opening-document">
+    <div
+      className={tabs.shown ? 'workspace' : 'workspace tabs-collapsed'}
+      aria-busy="true"
+      data-testid="opening-document"
+    >
       <div className="doc-layout">
         <VerticalRuler />
-        <Tabs onNew={onNew} entries={NO_ENTRIES} onJump={noJump} />
+        <Tabs onNew={onNew} entries={NO_ENTRIES} onJump={noJump} panel={tabs} />
         <div className="paper-col">
           <Ruler />
           <article className="paper" style={{ minHeight: PAGE_HEIGHT }}>

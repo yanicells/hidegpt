@@ -3,15 +3,16 @@ import { memo, useCallback, useEffect, useRef, useState, type ComponentProps } f
 import type { Snapshot } from '../../../../shared/model'
 import { dispatchToDocument, useBlock, useBlockRows, useSnapshotSelector } from '../../session-bridge'
 import { BlockFallback, RenderErrorBoundary } from '../layout/RenderErrorBoundary'
+import { cn } from '../ui/cn'
 import { SparkIcon } from '../ui/Icons'
-import { BlockView } from './BlockView'
+import { BlockView, PendingCaret } from './BlockView'
 import { CommentsRail, hasPendingSuggestion } from './CommentsRail'
 import { Composer } from './Composer'
 import { DocExtrasMount } from './DocExtrasMount'
 import { inOutputView, useOutline, type OutlineEntry } from './outline'
 import { Paper } from './Paper'
 import { Ruler, VerticalRuler } from './Rulers'
-import { Tabs } from './Tabs'
+import { Tabs, useTabsPanel } from './Tabs'
 import { useFollowBottom } from './useFollowBottom'
 import { useKeepPlace } from './useKeepPlace'
 import { useProgressiveRows } from './useProgressiveRows'
@@ -44,6 +45,7 @@ export function Document({
   // A pending suggestion's card goes in the comments rail, which folds the tabs panel when it needs the room.
   const hasCards = useSnapshotSelector(hasPendingSuggestion)
   const [crowded, setCrowded] = useState(false)
+  const tabs = useTabsPanel(hasCards && crowded)
 
   const scrollRef = useRef<HTMLDivElement>(null)
   const paperRef = useRef<HTMLElement>(null)
@@ -92,12 +94,17 @@ export function Document({
   )
 
   return (
-    // has-cards makes room for the rail (approvals.css) without a :has() over the document.
-    <div className={hasCards ? 'workspace has-cards' : 'workspace'} data-testid="document" ref={scrollRef}>
+    // has-cards makes room for the rail (approvals.css), tabs-collapsed narrows the panel's column
+    // (workspace.css): classes, not a :has() over the document.
+    <div
+      className={cn('workspace', hasCards && 'has-cards', !tabs.shown && 'tabs-collapsed')}
+      data-testid="document"
+      ref={scrollRef}
+    >
       <DocExtrasMount flowRef={contentRef} scrollRef={scrollRef} release={release} pageRef={paperRef} />
       <div className="doc-layout">
         <VerticalRuler />
-        <Outline outputOnly={outputOnly} onNew={onNew} onJump={jumpTo} autoCollapse={hasCards && crowded} />
+        <Outline outputOnly={outputOnly} onNew={onNew} onJump={jumpTo} panel={tabs} />
         <div className="paper-col">
           <Ruler />
           <Paper paperRef={paperRef}>
@@ -117,11 +124,7 @@ export function Document({
               {visibleRows.slice(0, rows).map((row) => (
                 <BlockRow key={row.id} id={row.id} streaming={row.id === streamingAgentId} />
               ))}
-              {allRows && waiting ? (
-                <p className="doc-body pending" aria-live="polite" aria-label="Working">
-                  <span className="caret" />
-                </p>
-              ) : null}
+              {allRows && waiting ? <PendingCaret afterId={lastRow?.id} /> : null}
               {allRows ? <Composer threadId={threadId} streaming={snap.streaming} skills={snap.skills} /> : null}
             </div>
             <div className="paper-end" ref={endRef} aria-hidden="true" />

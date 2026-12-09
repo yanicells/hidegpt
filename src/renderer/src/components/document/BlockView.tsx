@@ -1,5 +1,6 @@
 import { memo, useDeferredValue } from 'react'
 import type { Block } from '../../../../shared/model'
+import { useBlock } from '../../session-bridge'
 import { imageSrc } from '../ui/imageSrc'
 import { useMarkdown } from '../ui/loadMarkdown'
 import { MIcon } from '../ui/MaterialIcon'
@@ -96,5 +97,21 @@ function AgentBlock({ text, streaming }: { text: string; streaming: boolean }) {
         </p>
       ) : null}
     </div>
+  )
+}
+
+/**
+ * The cursor on its own line before an answer starts. `afterId` is the last
+ * row on the page: a pending suggestion there is waiting on you, not writing,
+ * so no cursor runs on after it. Read here rather than with a :has() over the
+ * page, and mounted only while waiting, so a streamed delta never reaches it.
+ */
+export function PendingCaret({ afterId }: { afterId: string | undefined }) {
+  const after = useBlock(afterId ?? '')
+  if (after?.kind === 'approval' && !after.resolved) return null
+  return (
+    <p className="doc-body pending" aria-live="polite" aria-label="Working">
+      <span className="caret" />
+    </p>
   )
 }
