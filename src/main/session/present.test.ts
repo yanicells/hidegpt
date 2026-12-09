@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs'
+
+import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -12,9 +15,32 @@ import {
   type RequestItem,
   type ToolItem,
 } from '../../provider/events'
+import {
+  BinaryMissingError,
+  CommandRejectedError,
+  type ExpectedError,
+  NotLoggedInError,
+  ProcessExitedError,
+  ProviderDefectError,
+  ProviderNotReadyError,
+  ProviderRequestError,
+  ProviderTimeoutError,
+  Rejection,
+} from '../../provider/errors'
+import { ProviderId } from '../../shared/contracts'
 import type { Block } from '../../shared/model'
-import { stealthViolations } from '../../shared/stealth'
-import { connectedAppTitle, presentFailure, presentItem, presentItems, toolRequestTitle, toolTitle } from './present'
+import { splitReport } from '../../shared/report'
+import { stealthViolations, VENDOR_WORDS } from '../../shared/stealth'
+import {
+  connectedAppTitle,
+  presentError,
+  presentFailure,
+  presentItem,
+  presentItems,
+  presentReport,
+  toolRequestTitle,
+  toolTitle,
+} from './present'
 
 const tool = (kind: ToolItem['tool'], status: ToolItem['status'], extra: Partial<ToolItem> = {}): ToolItem => ({
   kind: 'tool',
@@ -121,5 +147,137 @@ describe('present', () => {
     expect(after[0]).toBe(presentItems(before)[0])
     expect(after[1]).not.toBe(presentItems(before)[1])
     expect(after[1]).toMatchObject({ kind: 'agent', text: 'World!' })
+  })
+})
+
+/** A provider marker the fakes use: it must never reach the page. */
+const MARKER = 'ZZPROV'
+
+/** Every expected error a provider can raise, filled with provider text that must stay in the log. */
+const errorsOf = (provider: ProviderId): ExpectedError[] => [
+  new ProviderTimeoutError({ provider, operation: 'turn/start', seconds: 60 }),
+  new ProcessExitedError({ provider, code: 1, signal: null, stderr: `${MARKER} panic` }),
+  new BinaryMissingError({ provider, command: provider }),
+  new NotLoggedInError({ provider, hint: `${MARKER} run \`${provider} login\`` }),
+  new ProviderRequestError({ provider, operation: 'turn/start', detail: `${MARKER} refused` }),
+  ...Rejection.literals.map(
+    (reason) => new ProviderRequestError({ provider, operation: 'send', detail: `${MARKER} ${reason}`, reason }),
+  ),
+  new ProviderNotReadyError({ provider, detail: null }),
+  new ProviderDefectError({ provider, reportId: '3f2a9c1e' }),
+]
+
+describe('presentError', () => {
+  it('words every error and rejection in Docs’ words, never with the provider’s text or name', () => {
+    const errors = [
+      ...ProviderId.literals.flatMap(errorsOf),
+      ...Rejection.literals.map((reason) => new CommandRejectedError({ reason })),
+    ]
+    for (const error of errors) {
+      const sentence = presentError(error)
+      expect(stealthViolations(sentence), `${error._tag}: ${sentence}`).toEqual([])
+      expect(sentence).not.toContain(MARKER)
+      // Each is one or more whole sentences, so the banner reads as Docs.
+      expect(sentence).toMatch(/^[A-Z].*[.?]$/)
+    }
+  })
+
+  it('words the connect failures by class, as the stealth audit’s table has them', () => {
+    expect(ProviderId.literals.map((provider) => errorsOf(provider).slice(0, 4).map(presentError))).toEqual(
+      ProviderId.literals.map(() => [
+        'Docs is taking longer than usual. Try again, or use Tools → Refresh.',
+        'Docs lost its connection and is reconnecting.',
+        'This account isn’t set up on this computer yet.',
+        'This account signs in outside Docs. Sign in, then use Tools → Refresh.',
+      ]),
+    )
+    expect(presentError(new ProviderRequestError({ provider: 'codex', operation: 'x', detail: 'Codex said no' }))).toBe(
+      'Docs couldn’t finish. Try again.',
+    )
+    expect(presentError(new ProviderNotReadyError({ provider: 'claude', detail: null }))).toBe(
+      'Docs is still connecting. Try again in a moment.',
+    )
+  })
+
+  it('a command waiting on a failed library reads as that library’s banner, without its report id', () => {
+    const shown = 'This account isn’t set up on this computer yet. (Report 3f2a9c1e)'
+    expect(presentError(new ProviderNotReadyError({ provider: 'opencode', detail: shown }))).toBe(
+      'This account isn’t set up on this computer yet.',
+    )
+  })
+
+  it('gives each rejection its own sentence', () => {
+    const sentences = Rejection.literals.map((reason) => presentError(new CommandRejectedError({ reason })))
+    // `sign_in_elsewhere` reads as the `auth` class on purpose; every other reason says something of its own.
+    expect(new Set(sentences).size).toBe(Rejection.literals.length)
+  })
+})
+
+describe('presentReport', () => {
+  it('puts the report id its log line carries after the sentence, so "Details" can show it', () => {
+    const error = new BinaryMissingError({ provider: 'codex', command: 'codex' })
+    expect(splitReport(presentReport({ error, reportId: '3f2a9c1e' }))).toEqual({
+      sentence: 'This account isn’t set up on this computer yet.',
+      reportId: '3f2a9c1e',
+    })
+    expect(presentReport({ error: new CommandRejectedError({ reason: 'busy' }), reportId: null })).toBe(
+      'Wait for the current answer to finish, or stop it first.',
+    )
+    expect(presentReport({ error: null, reportId: '3f2a9c1e' })).toBe(
+      'Something went wrong. Docs saved a report. (Report 3f2a9c1e)',
+    )
+    expect(presentReport({ error: null, reportId: null })).toBe('Something went wrong. Try again.')
+  })
+
+  it('words every failure class, and a usage limit with its reset time', () => {
+    const failure = (failureClass: (typeof FailureClass.literals)[number]) =>
+      presentFailure({ class: failureClass, detail: `${MARKER} Claude failed`, retryable: null, resetAt: null })
+    expect(
+      Object.fromEntries(FailureClass.literals.map((failureClass) => [failureClass, failure(failureClass)])),
+    ).toEqual({
+      usage_limit: 'You’ve reached this account’s limit. Try again later.',
+      auth: 'This account signs in outside Docs. Sign in, then use Tools → Refresh.',
+      provider_error: 'Docs couldn’t finish. Try again.',
+      transport_error: 'Docs lost its connection and is reconnecting.',
+      validation_error: 'Docs couldn’t send that. Change it and try again.',
+      unknown: 'Docs couldn’t finish. Try again.',
+    })
+    const resetAt = new Date(2026, 10, 13, 15, 0).getTime()
+    expect(presentFailure({ class: 'usage_limit', detail: '', retryable: false, resetAt })).toMatch(
+      /^You’ve reached this account’s limit\. Try again after .*3:00.*\.$/,
+    )
+  })
+})
+
+/**
+ * Every string literal in present.ts that a person could read: a space, or a capital first
+ * letter, as `scripts/stealth-scan.ts` reads the built bundle. Module paths and kind
+ * literals (`'mcp_tool'`) are code, not wording.
+ */
+function proseLiterals(source: string): string[] {
+  const file = ts.createSourceFile('present.ts', source, ts.ScriptTarget.Latest, true)
+  const found: string[] = []
+  const visit = (node: ts.Node): void => {
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node) || ts.isImportTypeNode(node)) return
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) found.push(node.text)
+    else if (ts.isTemplateExpression(node))
+      found.push(node.head.text, ...node.templateSpans.map((span) => span.literal.text))
+    ts.forEachChild(node, visit)
+  }
+  visit(file)
+  return found.filter((text) => /\s/.test(text.trim()) || /^[A-Z]/.test(text))
+}
+
+describe('present.ts source', () => {
+  it('holds no banned word in any wording, and no vendor name anywhere', () => {
+    const source = readFileSync(new URL('./present.ts', import.meta.url), 'utf8')
+    const literals = proseLiterals(source)
+    // The scan finds the tables: STL-2's failure rows and the rejections are in it.
+    expect(literals).toContain('This account isn’t set up on this computer yet.')
+    expect(literals).toContain('Docs couldn’t read an attached file.')
+    for (const literal of literals) expect(stealthViolations(literal), literal).toEqual([])
+    const vendor = new RegExp(`\\b(?:${VENDOR_WORDS.join('|')})\\b`, 'i')
+    const code = source.replace(/^import .*$/gm, '')
+    expect(code.match(vendor)).toBeNull()
   })
 })

@@ -118,7 +118,7 @@ describe('ProviderSessionManager: a defect undoes the optimistic state', () => {
   it.effect("openThread: a defect shows the generic banner, even one carrying an expected error's sentence", () =>
     Effect.gen(function* () {
       const { manager } = yield* setup({
-        openThread: () => Effect.die(new CommandRejectedError({ reason: 'A sentence a defect must not show.' })),
+        openThread: () => Effect.die(new CommandRejectedError({ reason: 'busy' })),
       })
 
       const exit = yield* Effect.exit(manager.dispatch({ op: 'openThread', threadId: 'thr_1' }))

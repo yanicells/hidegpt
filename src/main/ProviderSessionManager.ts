@@ -15,22 +15,24 @@ import * as SubscriptionRef from 'effect/SubscriptionRef'
 
 import type { Command } from '../shared/contracts'
 import { HOME, type ProviderId, type Snapshot } from '../shared/model'
+import { withReport } from '../shared/report'
 import {
-  bannerMessage,
   CommandRejectedError,
-  DEFECT_MESSAGE,
   endsConnection,
+  isExpectedError,
   type ProviderError,
   ProviderDefectError,
   ProviderNotReadyError,
+  type Rejection,
 } from '../provider/errors'
-import { describeFailure, errorLogFields, logDefects, newReportId, reportDefect } from '../provider/DefectReport'
+import { describeFailure, logDefects, newReportId, reportDefect, reportError } from '../provider/DefectReport'
 import { forkObserved, observed, undoOnFailure } from '../provider/observed'
 import type { AdapterEvent, CatalogPart, OpenedThread, ProviderSession } from '../provider/ProviderAdapter'
 import { isThreadEvent } from '../provider/ProviderAdapter'
 import { ProviderEventLog } from './logging/ProviderEventLog'
 import { ProviderRegistry } from './ProviderRegistry'
 import { mergeOlderItems } from './session/items'
+import { DEFECT_SENTENCE, presentError, presentReport } from './session/present'
 import * as S from './session/state'
 import * as TurnController from './session/TurnController'
 
@@ -102,13 +104,7 @@ const joinSuperseded = <A, E>(fiber: Fiber.Fiber<A, E>): Effect.Effect<void, E> 
     ),
   )
 
-const rejected = (reason: string) => Effect.fail(new CommandRejectedError({ reason }))
-
-function signInElsewhere(provider: ProviderId): string {
-  return provider === 'opencode'
-    ? 'OpenCode signs in outside Docs — run `opencode auth login` in a terminal, then Refresh.'
-    : 'Claude signs in outside Docs — run `claude` in a terminal and log in, then Tools → Refresh.'
-}
+const rejected = (reason: Rejection) => Effect.fail(new CommandRejectedError({ reason }))
 
 export const make = (options: ManagerOptions) =>
   Effect.gen(function* () {
@@ -129,6 +125,18 @@ export const make = (options: ManagerOptions) =>
     const updateLibrary = (id: ProviderId, f: (lib: S.Library) => S.Library) =>
       update((current) => S.updateLibrary(current, id, f))
     const setError = (id: ProviderId, error: string | null) => updateLibrary(id, (lib) => ({ ...lib, error }))
+
+    /** A failed load: logged under a report id, and the library's banner says it in Docs' words. */
+    const showError = (id: ProviderId) => (error: ProviderError) =>
+      Effect.flatMap(reportError('Load failed', error), (reportId) =>
+        setError(id, withReport(presentError(error), reportId)),
+      )
+
+    /** A dead or wedged connection: logged under a report id, and the library shows it reconnecting. */
+    const connectionLost = (id: ProviderId, error: ProviderError) =>
+      Effect.flatMap(reportError('Connection lost', error), (reportId) =>
+        update((current) => S.connectionLost(current, id, withReport(presentError(error), reportId))),
+      )
     const active = Effect.map(read, (current) => current.active)
     const now = Clock.currentTimeMillis
 
@@ -201,7 +209,12 @@ export const make = (options: ManagerOptions) =>
           yield* Effect.all([refreshCatalog(id), reloadDisplayed(id, session)], {
             concurrency: 'unbounded',
             discard: true,
-          }).pipe(forkObserved({ name: 'manager.loadAfterConnect', onDefect: () => setError(id, DEFECT_MESSAGE) }))
+          }).pipe(
+            forkObserved({
+              name: 'manager.loadAfterConnect',
+              onDefect: (reportId) => setError(id, withReport(DEFECT_SENTENCE, reportId)),
+            }),
+          )
           return yield* session.awaitExit.pipe(
             Effect.raceFirst(Fiber.join(pump)),
             // A session that ran a while ends "successfully", so the restart count starts over.
@@ -219,22 +232,16 @@ export const make = (options: ManagerOptions) =>
         // Only a dead or wedged process is worth restarting; a missing binary or a bad config is not,
         // and is shown once, by the catch below.
         // oxlint-disable-next-line hidegpt/no-unobserved-effect -- only logs a typed error; the catchCause below handles a defect
-        Effect.tapError((error) =>
-          endsConnection(error)
-            ? Effect.logWarning('Connection lost').pipe(
-                Effect.annotateLogs(errorLogFields(error)),
-                Effect.andThen(update((current) => S.connectionLost(current, id, error.message))),
-              )
-            : Effect.void,
-        ),
+        Effect.tapError((error) => (endsConnection(error) ? connectionLost(id, error) : Effect.void)),
         Effect.retry({ schedule: RESTART_SCHEDULE, while: endsConnection }),
-        Effect.tap((error) => update((current) => S.connectionLost(current, id, error.message))),
+        Effect.tap((error) => connectionLost(id, error)),
         Effect.forever,
         // Anything else, a defect included, leaves the library in error; the next command or
         // library switch connects it again. The shown document is marked stale either way.
         Effect.catchCause((cause) => {
           if (Cause.hasInterrupts(cause)) return Effect.interrupt
           return describeFailure(cause).pipe(
+            Effect.map(presentReport),
             // One update, so no snapshot shows the library reconnecting first.
             Effect.flatMap((error) =>
               update((current) =>
@@ -262,7 +269,7 @@ export const make = (options: ManagerOptions) =>
         const opened = yield* session.openThread(route.threadId)
         const at = yield* now
         yield* update((latest) => S.adopt(latest, id, opened, at))
-      }).pipe(Effect.catch((error) => setError(id, error.message)))
+      }).pipe(Effect.catch(showError(id)))
 
     // ---- catalog ---------------------------------------------------------------
 
@@ -283,7 +290,7 @@ export const make = (options: ManagerOptions) =>
         const pages = lib.docs.length === 0 ? listing : Stream.takeRight(listing, 1)
         yield* pages.pipe(
           Stream.runForEach((docs) => updateLibrary(id, (latest) => ({ ...latest, docs }))),
-          Effect.catch((error) => setError(id, error.message)),
+          Effect.catch(showError(id)),
         )
       })
 
@@ -313,7 +320,7 @@ export const make = (options: ManagerOptions) =>
           'catalog',
           session.loadCatalog.pipe(
             Effect.flatMap((loaded) => updateLibrary(id, (lib) => S.applyDefaults({ ...lib, catalog: loaded }))),
-            Effect.catch((error) => setError(id, error.message)),
+            Effect.catch(showError(id)),
           ),
         )
         yield* Effect.forEach([docs, skills, catalog], joinSuperseded, { discard: true })
@@ -477,14 +484,16 @@ export const make = (options: ManagerOptions) =>
             const opened = yield* session.openThread(threadId, hint)
             yield* showOpened(id, opened)
           }).pipe(
-            // The sentence only: whoever ran the command logs a defect once, under its report id.
-            undoOnFailure((cause) =>
-              updateLibrary(id, (lib) => ({
+            // The sentence only: whoever ran the command logs it once, under its report id, and the
+            // banner shows that one beside this (same sentence, one snackbar).
+            undoOnFailure((cause) => {
+              const error = Cause.squash(cause)
+              return updateLibrary(id, (lib) => ({
                 ...lib,
                 opening: null,
-                error: Cause.hasDies(cause) ? DEFECT_MESSAGE : bannerMessage(Cause.squash(cause)),
-              })),
-            ),
+                error: !Cause.hasDies(cause) && isExpectedError(error) ? presentError(error) : DEFECT_SENTENCE,
+              }))
+            }),
             Effect.onInterrupt(() =>
               updateLibrary(id, (lib) => (lib.opening === threadId ? { ...lib, opening: null } : lib)),
             ),
@@ -562,7 +571,7 @@ export const make = (options: ManagerOptions) =>
       Effect.gen(function* () {
         const session = yield* ready(id)
         if (!session.createProject) {
-          return yield* rejected('This library files documents by folder. Choose a folder when you create a document.')
+          return yield* rejected('needs_folder')
         }
         yield* session.createProject(name.trim(), cwd)
         // The New document dialog reads the project right after this resolves.
@@ -585,7 +594,7 @@ export const make = (options: ManagerOptions) =>
     const login = (id: ProviderId) =>
       Effect.gen(function* () {
         const session = yield* ready(id)
-        if (!session.login) return yield* rejected(signInElsewhere(id))
+        if (!session.login) return yield* rejected('sign_in_elsewhere')
         const url = yield* session.login
         yield* updateLibrary(id, (lib) => ({ ...lib, loginUrl: url }))
         yield* options.openExternal(url)
@@ -594,7 +603,7 @@ export const make = (options: ManagerOptions) =>
     const logout = (id: ProviderId) =>
       Effect.gen(function* () {
         const session = yield* ready(id)
-        if (!session.logout) return yield* rejected(signInElsewhere(id))
+        if (!session.logout) return yield* rejected('sign_in_elsewhere')
         yield* session.logout
         yield* goHome(id)
         yield* refreshCatalog(id)
@@ -603,7 +612,7 @@ export const make = (options: ManagerOptions) =>
     const connectTool = (id: ProviderId, name: string) =>
       Effect.gen(function* () {
         const session = yield* ready(id)
-        if (!session.connectTool) return yield* rejected('Manage this library’s tools in a terminal.')
+        if (!session.connectTool) return yield* rejected('tools_in_terminal')
         const url = yield* session.connectTool(name)
         yield* updateLibrary(id, (lib) => ({ ...lib, loginUrl: url, error: null }))
         yield* options.openExternal(url)

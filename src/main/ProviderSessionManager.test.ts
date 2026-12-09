@@ -20,7 +20,7 @@ import { fromLegacy, type LegacyProviderAdapter } from '../provider/legacyEvents
 import type { Snapshot } from '../shared/model'
 import { layerAdapters, layerLoaders } from './ProviderRegistry'
 import * as Manager from './ProviderSessionManager'
-import { STOP_FAILED } from './session/TurnController'
+import { presentReport } from './session/present'
 
 /**
  * The session manager over the real Codex adapter and the in-process Codex
@@ -372,7 +372,7 @@ describe('ProviderSessionManager', () => {
       const error = yield* Effect.flip(
         manager.dispatch({ op: 'send', provider: 'codex', threadId: 'thr_1', text: '   ' }),
       )
-      expect(error.message).toBe('There is nothing to send.')
+      expect(error).toMatchObject({ _tag: 'CommandRejectedError', reason: 'nothing_to_send' })
     }),
   )
 
@@ -421,9 +421,8 @@ describe('ProviderSessionManager', () => {
       yield* manager.dispatch({ op: 'openThread', threadId: 'thr_1' })
       yield* peer.exit(1, 'Error: config.toml is invalid')
       const lost = yield* until(manager, (snapshot) => snapshot.status === 'connecting')
-      expect(lost.error).toBe(
-        'Codex stopped unexpectedly (exit 1): Error: config.toml is invalid. Docs is reconnecting.',
-      )
+      // The class sentence and the report id of the logged exit; what the process printed stays in the log.
+      expect(lost.error).toMatch(/^Docs lost its connection and is reconnecting\. \(Report [0-9a-f]{8}\)$/)
       expect(lost.blocks).toHaveLength(2)
 
       yield* TestClock.adjust('1 second')
@@ -447,7 +446,7 @@ describe('ProviderSessionManager', () => {
       expect(error._tag).toBe('ProviderTimeoutError')
       const snapshot = yield* manager.snapshot
       expect(snapshot).toMatchObject({ openingThreadId: null, status: 'ready', route: { kind: 'home' } })
-      expect(snapshot.error).toBe(error.message)
+      expect(snapshot.error).toBe('Docs is taking longer than usual. Try again, or use Tools → Refresh.')
       expect(peer.connections()).toBe(1)
     }),
   )
@@ -602,7 +601,7 @@ describe('ProviderSessionManager', () => {
       const lost = yield* until(manager, (snapshot) => snapshot.error !== null)
       expect(lost).toMatchObject({
         status: 'connecting',
-        error: 'Something went wrong. Docs saved a report and is reconnecting.',
+        error: `Something went wrong. Docs saved a report and is reconnecting. (Report ${logged[0]?.annotations.reportId})`,
       })
       expect(logged).toEqual([
         {
@@ -662,7 +661,7 @@ describe('ProviderSessionManager', () => {
       const lost = yield* until(manager, (snapshot) => snapshot.error !== null)
       expect(lost).toMatchObject({
         status: 'connecting',
-        error: 'Something went wrong. Docs saved a report and is reconnecting.',
+        error: `Something went wrong. Docs saved a report and is reconnecting. (Report ${logged[0]?.annotations.reportId})`,
       })
       expect(logged).toEqual([
         {
@@ -702,7 +701,7 @@ describe('ProviderSessionManager', () => {
       const lost = yield* until(manager, (snapshot) => snapshot.error !== null)
       expect(lost).toMatchObject({
         status: 'connecting',
-        error: 'Something went wrong. Docs saved a report and is reconnecting.',
+        error: `Something went wrong. Docs saved a report and is reconnecting. (Report ${logged[0]?.annotations.reportId})`,
       })
       expect(logged).toEqual([
         {
@@ -747,7 +746,7 @@ describe('ProviderSessionManager', () => {
         yield* manager.dispatch({ op: 'setProvider', provider: 'claude' })
         const seen = yield* Fiber.join(shown)
         const failed = seen[seen.length - 1]!
-        expect(failed.error).toBe('Docs could not load Claude. Docs saved a report.')
+        expect(failed.error).toMatch(/^Docs couldn’t open this library\. \(Report [0-9a-f]{8}\)$/)
         expect(logged).toEqual([
           {
             cause: expect.stringContaining('Cannot find module ./ClaudeAdapter'),
@@ -843,7 +842,7 @@ describe('ProviderSessionManager: turns', () => {
       const { peer, manager } = yield* setup({ reply: null })
       yield* manager.dispatch({ op: 'openThread', threadId: 'thr_2' })
       const error = yield* Effect.flip(manager.dispatch({ op: 'send', ...doc('thr_1'), text: 'Hello' }))
-      expect(error.message).toBe('That document is no longer open.')
+      expect(error).toMatchObject({ _tag: 'CommandRejectedError', reason: 'document_gone' })
       expect(countCalls(peer, 'turn/start')).toBe(0)
     }),
   )
@@ -920,8 +919,8 @@ describe('ProviderSessionManager: turns', () => {
       const exit = yield* Fiber.join(stop)
       if (Exit.isSuccess(exit)) return expect.fail('the refused stop succeeded')
       // What the IPC boundary puts on the banner.
-      const banner = yield* describeFailure(exit.cause)
-      expect(banner).toBe(STOP_FAILED)
+      const banner = presentReport(yield* describeFailure(exit.cause))
+      expect(banner).toBe('Docs couldn’t stop this. Try again.')
       expect(banner).not.toContain('no such turn')
       expect(banner.toLowerCase()).not.toContain('codex')
       yield* TestClock.adjust('10 seconds')

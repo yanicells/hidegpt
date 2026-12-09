@@ -347,14 +347,6 @@ contractSuite('Claude', driver, {
     why: 'Stop interrupts the query but never calls `Query.stopTask` for a background task, as T3 Code does, so a backgrounded subagent keeps running (PAR-B).',
     fails: 'Stop reaches the busy subagent',
   },
-  passthrough_rejected: {
-    why: "Claude Code's refusal of a step before the turn (switching the model) is the banner (`errorDetail` returns the SDK error's message), and with no message its fallback names Claude. Owner: STL-1 / the errors cleanup.",
-    leaks: ['banned claude: banner: Claude Code could not do that.', 'banner: ZZPROV refused'],
-  },
-  passthrough_command: {
-    why: 'A model switch that never answers fails the send after 10 s with a sentence that names Claude (`providerLabel` in `ProviderTimeoutError.message`). Owner: STL-1.',
-    leaks: ['banned claude: banner: Claude did not answer in 10 s. Try again, or use Tools → Refresh.'],
-  },
   title_stealth: {
     why: 'A provider title with a banned word ("Claude Code session") reaches the page and window title. Owner: STL-1 (#59).',
     fails: 'no title names a vendor or model',

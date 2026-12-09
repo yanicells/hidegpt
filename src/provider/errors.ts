@@ -6,9 +6,34 @@ import { providerLabel } from '../shared/labels'
 /**
  * Every way a provider call can fail, as tagged errors (the T3 Code
  * `Schema.TaggedError` pattern: `Data.TaggedError` semantics plus a schema).
- * Each `message` is the Docs-style sentence the banner shows, so the IPC
- * layer never formats errors itself.
+ * Each `message` is for the log and may name the provider; the page's
+ * sentence for each comes from `presentError` in `src/main/session/present.ts`.
  */
+
+/**
+ * Why Docs or the provider turned a request down, as a fixed kind: the page
+ * says each one in Docs' words (`present.ts`), never in the provider's. Adapted
+ * from T3 Code's `ProviderAdapterFailureReason` (packages/provider-core/src/server/failure.ts)
+ * at commit 5c6f2f12. Copyright (c) 2026 T3 Tools Inc. MIT License; see THIRD_PARTY_NOTICES.md.
+ */
+export const Rejection = Schema.Literals([
+  'nothing_to_send',
+  'busy',
+  'document_gone',
+  'document_missing',
+  'stop_failed',
+  'needs_folder',
+  'needs_git_folder',
+  'sign_in_elsewhere',
+  'tools_in_terminal',
+  'attachment_unreadable',
+  'request_gone',
+  'answer_refused',
+  'no_model',
+  'session_ended',
+  'library_unavailable',
+])
+export type Rejection = typeof Rejection.Type
 
 /** A request (or the startup handshake) took longer than its deadline. */
 export class ProviderTimeoutError extends Schema.TaggedError<ProviderTimeoutError>()('ProviderTimeoutError', {
@@ -55,18 +80,26 @@ export class NotLoggedInError extends Schema.TaggedError<NotLoggedInError>()('No
   }
 }
 
-/** The provider answered with an error. `detail` is already a readable sentence. */
+/**
+ * The provider answered with an error, or the adapter refused the request.
+ * `detail` is the provider's own text and never reaches the page; `reason`,
+ * when the adapter knows it, picks the page's sentence.
+ */
 export class ProviderRequestError extends Schema.TaggedError<ProviderRequestError>()('ProviderRequestError', {
   provider: ProviderId,
   operation: Schema.String,
   detail: Schema.String,
+  reason: Schema.optionalKey(Rejection),
 }) {
   override get message(): string {
     return this.detail
   }
 }
 
-/** A command needs a connection that is not up (still connecting, or failed). */
+/**
+ * A command needs a connection that is not up (still connecting, or failed).
+ * `detail` is the library's banner text, already in Docs' words, when it failed.
+ */
 export class ProviderNotReadyError extends Schema.TaggedError<ProviderNotReadyError>()('ProviderNotReadyError', {
   provider: ProviderId,
   detail: Schema.NullOr(Schema.String),
@@ -78,14 +111,17 @@ export class ProviderNotReadyError extends Schema.TaggedError<ProviderNotReadyEr
 
 /** The person asked for something that cannot happen right now (nothing to send, no document open…). */
 export class CommandRejectedError extends Schema.TaggedError<CommandRejectedError>()('CommandRejectedError', {
-  reason: Schema.String,
+  reason: Rejection,
 }) {
   override get message(): string {
-    return this.reason
+    return `Rejected: ${this.reason}`
   }
 }
 
-/** The banner sentence for a defect; the cause itself goes to the log under a report id. */
+/**
+ * What an adapter tells the provider (a refused tool) or the log about a defect.
+ * The page's sentence for one is `DEFECT_SENTENCE` in `present.ts`.
+ */
 export const DEFECT_MESSAGE = 'Something went wrong. Docs saved a report.'
 
 /** A bug (a defect) ended the connection. The log has the cause under `reportId`. */
@@ -111,8 +147,10 @@ export type ProviderError =
 export const endsConnection = (error: ProviderError): boolean =>
   error._tag === 'ProcessExitedError' || error._tag === 'ProviderTimeoutError' || error._tag === 'ProviderDefectError'
 
+export type ExpectedError = ProviderError | CommandRejectedError
+
 /** A failure Docs expects (one of the errors above); anything else is a defect. */
-export const isExpectedError: (error: unknown) => error is ProviderError | CommandRejectedError = Schema.is(
+export const isExpectedError: (error: unknown) => error is ExpectedError = Schema.is(
   Schema.Union([
     ProviderDefectError,
     ProviderTimeoutError,
@@ -124,12 +162,3 @@ export const isExpectedError: (error: unknown) => error is ProviderError | Comma
     CommandRejectedError,
   ]),
 )
-
-/**
- * The banner sentence for a failure. Tagged errors already carry a Docs-style
- * sentence; anything else is a defect, whose raw text never reaches the page.
- */
-export function bannerMessage(error: unknown): string {
-  if (isExpectedError(error) && error.message) return error.message
-  return typeof error === 'string' && error ? error : DEFECT_MESSAGE
-}

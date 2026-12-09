@@ -9,15 +9,21 @@ import type {
   ToolKind,
   ToolStatus,
 } from '../../provider/events'
+import type { FailureReport } from '../../provider/DefectReport'
+import type { ExpectedError, Rejection } from '../../provider/errors'
 import { displayServerName } from '../../shared/labels'
 import type { ApprovalBlock, Block, SuggestionKind } from '../../shared/model'
+import { splitReport, withReport } from '../../shared/report'
 import { isStealthy } from '../../shared/stealth'
 
 /**
  * The one place main turns data into words on the page. Adapters report what
- * happened (`tool: 'command'`, `request: 'file_change'`); this file says it
- * the way Docs would. `present.test.ts` runs every string here through the
- * stealth gate (`src/shared/stealth.ts`).
+ * happened (`tool: 'command'`, `request: 'file_change'`, `class: 'auth'`); this
+ * file says it the way Docs would. `present.test.ts` runs every string literal
+ * in this file through the stealth gate (`src/shared/stealth.ts`).
+ *
+ * Each table is keyed by a closed set of kinds, so a new kind fails to compile
+ * until it has its row here. Add rows; keep the wording in Docs' voice.
  *
  * Presented blocks are cached per item object: an unchanged item returns the
  * same block, and an unchanged list the same array. `diffSnapshot` compares
@@ -58,7 +64,7 @@ const REQUESTS: Record<RequestKind, { readonly suggestion: SuggestionKind; reado
   form: { suggestion: 'add', title: 'Fill in these details?' },
 }
 
-/** What a card asks before a tool of this kind runs (Claude tools, OpenCode permissions). */
+/** What a card asks before a tool of this kind runs (a tool permission, by its kind). */
 const TOOL_REQUESTS: Record<ToolKind, string> = {
   command: 'Run this command?',
   file_read: 'Open this file?',
@@ -79,6 +85,7 @@ const NOTICE_TITLES: Record<NoticeKind, string> = {
   warning: 'Heads up',
 }
 
+/** A failed turn, by class (STL-2's failure table). */
 const FAILURES: Record<FailureClass, string> = {
   usage_limit: 'You’ve reached this account’s limit. Try again later.',
   auth: 'This account signs in outside Docs. Sign in, then use Tools → Refresh.',
@@ -86,6 +93,62 @@ const FAILURES: Record<FailureClass, string> = {
   transport_error: 'Docs lost its connection and is reconnecting.',
   validation_error: 'Docs couldn’t send that. Change it and try again.',
   unknown: 'Docs couldn’t finish. Try again.',
+}
+
+/** A request Docs or the provider turned down, by why. */
+const REJECTIONS: Record<Rejection, string> = {
+  nothing_to_send: 'There’s nothing to send.',
+  busy: 'Wait for the current answer to finish, or stop it first.',
+  document_gone: 'That document is no longer open.',
+  document_missing: 'Docs couldn’t find that document.',
+  stop_failed: 'Docs couldn’t stop this. Try again.',
+  needs_folder: 'This library files documents by folder. Choose a folder when you create a document.',
+  needs_git_folder:
+    'Choose a Git project folder. Other folders can be used with “Choose folder” when creating a document.',
+  sign_in_elsewhere: 'This account signs in outside Docs. Sign in, then use Tools → Refresh.',
+  tools_in_terminal: 'Manage this library’s tools in a terminal.',
+  attachment_unreadable: 'Docs couldn’t read an attached file.',
+  request_gone: 'This request is no longer waiting for an answer.',
+  answer_refused: 'Docs couldn’t send that answer. Try again.',
+  no_model: 'Choose a text style first.',
+  session_ended: 'Docs lost its connection. Send your message again.',
+  library_unavailable: 'Docs couldn’t open this library.',
+}
+
+/** A bug: the log has the cause under the report id. */
+export const DEFECT_SENTENCE = 'Something went wrong. Docs saved a report.'
+/** A failure with nothing to say about it (a bare interruption, a message from outside main). */
+export const GENERIC_SENTENCE = 'Something went wrong. Try again.'
+/** A command that needs a connection that is still coming up. */
+const NOT_READY = 'Docs is still connecting. Try again in a moment.'
+
+/**
+ * Every expected error, by tag, in Docs' words. The provider's text
+ * (`detail`, `stderr`, a sign-in hint) stays in the log; T3 Code's
+ * `curatedCauseMessages` (packages/provider-core/src/server/failure.ts) at
+ * commit 5c6f2f12 makes the same cut. Copyright (c) 2026 T3 Tools Inc. MIT
+ * License; see THIRD_PARTY_NOTICES.md.
+ */
+const ERRORS: { readonly [Tag in ExpectedError['_tag']]: (error: Extract<ExpectedError, { _tag: Tag }>) => string } = {
+  ProviderTimeoutError: () => 'Docs is taking longer than usual. Try again, or use Tools → Refresh.',
+  ProcessExitedError: () => FAILURES.transport_error,
+  BinaryMissingError: () => 'This account isn’t set up on this computer yet.',
+  NotLoggedInError: () => FAILURES.auth,
+  ProviderRequestError: (error) => (error.reason ? REJECTIONS[error.reason] : FAILURES.provider_error),
+  // The library's own banner sentence when it failed (worded here), so both banners read alike.
+  ProviderNotReadyError: (error) => (error.detail ? splitReport(error.detail).sentence : NOT_READY),
+  ProviderDefectError: () => 'Something went wrong. Docs saved a report and is reconnecting.',
+  CommandRejectedError: (error) => REJECTIONS[error.reason],
+}
+
+/** The page's sentence for an expected error. Its `message` is for the log. */
+export const presentError = <E extends ExpectedError>(error: E): string =>
+  (ERRORS[error._tag] as (error: E) => string)(error)
+
+/** A failed command or connection as the banner shows it: the sentence, then its report id. */
+export function presentReport(report: FailureReport): string {
+  if (report.error) return withReport(presentError(report.error), report.reportId)
+  return report.reportId ? withReport(DEFECT_SENTENCE, report.reportId) : GENERIC_SENTENCE
 }
 
 /**
@@ -204,8 +267,7 @@ export function presentItems(items: ReadonlyArray<Item>): ReadonlyArray<Block> {
  * (`detail`) never reaches the page.
  */
 export function presentFailure(failure: Failure): string {
-  const sentence = failureSentence(failure)
-  return failure.reportId ? `${sentence} (Report ${failure.reportId})` : sentence
+  return withReport(failureSentence(failure), failure.reportId)
 }
 
 function failureSentence(failure: Failure): string {

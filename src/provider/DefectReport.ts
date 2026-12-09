@@ -4,7 +4,7 @@ import * as Cause from 'effect/Cause'
 import * as Effect from 'effect/Effect'
 import * as Random from 'effect/Random'
 
-import { bannerMessage, type CommandRejectedError, DEFECT_MESSAGE, isExpectedError, type ProviderError } from './errors'
+import { type ExpectedError, isExpectedError, type ProviderError } from './errors'
 
 /** Eight hex digits that tie a line on screen to its line in the log. */
 export const newReportId: Effect.Effect<string> = Effect.map(Random.nextIntBetween(0, 0xffff_ffff), (id) =>
@@ -65,7 +65,7 @@ export const logDefects = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effe
  * rejected `turn/start` quoting the prompt), and a process can print anything
  * to stderr. The sentence still reaches the banner.
  */
-export function errorLogFields(error: ProviderError | CommandRejectedError): Record<string, unknown> {
+export function errorLogFields(error: ExpectedError): Record<string, unknown> {
   switch (error._tag) {
     case 'ProviderTimeoutError':
       return { error: error._tag, provider: error.provider, operation: error.operation, seconds: error.seconds }
@@ -83,37 +83,55 @@ export function errorLogFields(error: ProviderError | CommandRejectedError): Rec
     case 'BinaryMissingError':
       return { error: error._tag, provider: error.provider, command: error.command }
     case 'ProviderRequestError':
-      return { error: error._tag, provider: error.provider, operation: error.operation }
+      return { error: error._tag, provider: error.provider, operation: error.operation, reason: error.reason }
     case 'ProviderDefectError':
       return { error: error._tag, provider: error.provider, reportId: error.reportId }
+    // The adapter's own hint (where to sign in), so the log says what the page cannot.
     case 'NotLoggedInError':
+      return { error: error._tag, provider: error.provider, hint: error.hint }
     case 'ProviderNotReadyError':
       return { error: error._tag, provider: error.provider }
     case 'CommandRejectedError':
-      return { error: error._tag }
+      return { error: error._tag, reason: error.reason }
   }
 }
 
 /**
- * The banner sentence for a failed effect. A tagged error keeps its own
- * sentence and is logged as a warning by its fields (unless it only says the
- * request could not happen right now); a defect, or a failure that is not a
- * tagged error, is logged in full and shows the generic sentence instead of
- * its raw text. A defect anywhere in the cause wins, even beside a tagged error.
+ * What failed, for the page to word (`present.ts`): the expected error, or
+ * null for a defect or a bare interruption, and the report id its log line
+ * carries. A rejection ("there is nothing to send") is not logged, so has none.
  */
-export const describeFailure = (cause: Cause.Cause<unknown>): Effect.Effect<string> => {
-  if (cause.reasons.some((item) => item._tag === 'Die')) return Effect.as(reportDefect(cause), DEFECT_MESSAGE)
+export interface FailureReport {
+  readonly error: ExpectedError | null
+  readonly reportId: string | null
+}
+
+/**
+ * Logs a tagged error as a warning by its fields, under a report id, and
+ * returns the id. A defect error keeps the id its defect was logged under.
+ */
+export const reportError = (message: string, error: ProviderError): Effect.Effect<string> =>
+  Effect.gen(function* () {
+    const reportId = error._tag === 'ProviderDefectError' ? error.reportId : yield* newReportId
+    yield* Effect.logWarning(message).pipe(Effect.annotateLogs({ ...errorLogFields(error), reportId }))
+    return reportId
+  })
+
+/**
+ * What a failed effect reports. A tagged error is logged as a warning by its
+ * fields (unless it only says the request could not happen right now); a
+ * defect, or a failure that is not a tagged error, is logged in full. Either
+ * way the page gets a report id, never the raw text. A defect anywhere in the
+ * cause wins, even beside a tagged error.
+ */
+export const describeFailure = (cause: Cause.Cause<unknown>): Effect.Effect<FailureReport> => {
+  const defect = Effect.map(reportDefect(cause), (reportId): FailureReport => ({ error: null, reportId }))
+  if (cause.reasons.some((item) => item._tag === 'Die')) return defect
   const reason = cause.reasons.find((item) => item._tag === 'Fail')
   // Interrupted with nothing else wrong: nothing to report.
-  if (!reason) return Effect.succeed('Something went wrong. Try again.')
+  if (!reason) return Effect.succeed({ error: null, reportId: null })
   const error = reason.error
-  if (typeof error === 'string') return Effect.succeed(bannerMessage(error))
-  if (isExpectedError(error)) {
-    const log =
-      error._tag === 'CommandRejectedError'
-        ? Effect.void
-        : Effect.logWarning('Request failed').pipe(Effect.annotateLogs(errorLogFields(error)))
-    return Effect.as(log, bannerMessage(error))
-  }
-  return Effect.as(reportDefect(cause), DEFECT_MESSAGE)
+  if (!isExpectedError(error)) return defect
+  if (error._tag === 'CommandRejectedError') return Effect.succeed({ error, reportId: null })
+  return Effect.map(reportError('Request failed', error), (reportId) => ({ error, reportId }))
 }
