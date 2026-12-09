@@ -9,6 +9,7 @@ import {
   elicitationFields,
   elicitationResponse,
   HIDDEN_REPLY,
+  isWriterConflict,
   itemToBlock,
   toDoc,
 } from './mapping.ts'
@@ -345,5 +346,13 @@ describe('itemToBlock', () => {
       } as unknown as Parameters<typeof itemToBlock>[0])
     expect(call('codex_apps', 'gmail_search_emails')).toMatchObject({ title: 'Connected app · gmail_search_emails' })
     expect(call('openaiDeveloperDocs', 'search_openai_docs')).toMatchObject({ title: 'Connected app · Action' })
+  })
+})
+
+describe('isWriterConflict', () => {
+  it('matches only Codex’s invalid-request error for a thread another process is writing', () => {
+    expect(isWriterConflict(-32600, 'thread-store conflict: thr_1 already has an active writer')).toBe(true)
+    expect(isWriterConflict(-32000, 'thread-store conflict: thr_1 already has an active writer')).toBe(false)
+    expect(isWriterConflict(-32600, 'the inactive writer was released')).toBe(false)
   })
 })

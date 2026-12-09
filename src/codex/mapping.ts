@@ -90,12 +90,18 @@ export function docsSafe(text: string | null | undefined): string | null {
 const choiceLabel = (label: string | null | undefined, value: string, index: number) =>
   docsSafe(label) ?? docsSafe(value) ?? `Option ${index + 1}`
 
-/** Codex's request error text, reworded where Docs can say what to do. */
-/** Codex refuses a thread another process is writing (the CLI, or a second window). */
-export const isWriterConflict = (message: string): boolean => /active writer|thread-store conflict/i.test(message)
+/**
+ * Codex refuses a thread another process is writing (the CLI, or a second window): an
+ * invalid-request error saying so. Adapted from T3 Code's `isCodexActiveWriterError`
+ * (apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts) at commit 5c6f2f12.
+ * Copyright (c) 2026 T3 Tools Inc. MIT License; see THIRD_PARTY_NOTICES.md.
+ */
+export const isWriterConflict = (code: number, message: string): boolean =>
+  code === -32600 && message.includes('already has an active writer')
 
+/** Codex's request error text, reworded where Docs can say what to do. */
 export function formatCodexError(message: string): string {
-  if (isWriterConflict(message)) {
+  if (/active writer|thread-store conflict/i.test(message)) {
     return 'This document is open in another window. Close it there, then open it here.'
   }
   return docsSafe(message) ?? 'Docs could not do that. Try again.'

@@ -119,7 +119,7 @@ function requestError(method: string, error: CodexError.CodexAppServerError): Pr
       provider: 'codex',
       operation: method,
       detail: formatCodexError(error.message),
-      ...(isWriterConflict(error.message) ? { reason: 'open_elsewhere' as const } : {}),
+      ...(isWriterConflict(error.code, error.errorMessage) ? { reason: 'open_elsewhere' as const } : {}),
     })
   }
   if (error._tag === 'CodexAppServerProtocolParseError') {

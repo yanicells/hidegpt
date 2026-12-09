@@ -220,7 +220,8 @@ describe('CodexAdapter', () => {
     Effect.gen(function* () {
       const { session } = yield* open({
         handlers: {
-          'thread/resume': () => Effect.fail(rpcFailure('thread-store conflict: thr_1 already has an active writer')),
+          'thread/resume': () =>
+            Effect.fail(rpcFailure('thread-store conflict: thr_1 already has an active writer', -32600)),
         },
       })
       const error = yield* Effect.flip(session.openThread('thr_1'))
