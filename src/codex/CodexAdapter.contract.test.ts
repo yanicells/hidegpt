@@ -351,12 +351,9 @@ const GAPS = {
     leaks: ['banner: ZZPROV config warning', 'banner: ZZPROV guardian warning', 'banner: ZZPROV warning'],
   },
   passthrough_command: {
-    why: 'When the start times out, legacyEvents.send only abandons the turn; Codex accepts it late, the tracker adopts it under a fresh id, and it runs while the page shows the failure and has taken the message back, so a retry runs the work twice. T3 Code interrupts it as soon as the run is abandoned (RunExecutionService\'s interruptTurn). A fix must also drop the native turn\'s later frames: the fake answers the interrupt with `turn/completed` and then still streams "Done.", which must stay off the page. Owner: turn tracker / legacyEvents.send (ARCH wave 3).',
-    fails: 'a turn accepted after its send failed is stopped',
-  },
-  title_stealth: {
-    why: 'A provider title with a banned word ("Claude Code session") reaches the page and window title. Owner: STL-1 (#59).',
-    fails: 'no title names a vendor or model',
+    why: 'When the start times out, the tracker stops the late turn once Codex starts it (T3\'s recovery of an abandoned turn), but the legacy events carry no native turn id, so the late turn\'s "Done." still reaches the page. Owner: ARCH-4a.',
+    fails: "the late turn's answer stays off the page",
+    stream: ['streamed with no turn open'],
   },
 } satisfies KnownGaps
 

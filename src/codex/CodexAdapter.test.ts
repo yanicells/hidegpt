@@ -202,7 +202,7 @@ describe('CodexAdapter', () => {
       yield* TestClock.adjust('91 seconds')
       const error = yield* Fiber.join(opening)
       expect(error._tag).toBe('ProviderTimeoutError')
-      expect(error.message).toBe('Codex did not answer in 90 s. Try again, or use Tools → Refresh.')
+      expect(error).toMatchObject({ _tag: 'ProviderTimeoutError', operation: 'thread/resume', seconds: 90 })
     }),
   )
 

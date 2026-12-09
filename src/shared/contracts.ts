@@ -137,6 +137,8 @@ export const ApprovalBlock = Schema.Struct({
   resolved: Schema.NullOr(Schema.Literals(['accepted', 'skipped'])),
   /** A reply is on its way to the provider. */
   pending: Schema.optionalKey(Schema.Boolean),
+  /** A plan to review before the provider acts on it; its card shows only Docs' plan question. */
+  plan: Schema.optionalKey(Schema.Boolean),
 })
 export type ApprovalBlock = typeof ApprovalBlock.Type
 

@@ -347,8 +347,4 @@ contractSuite('Claude', driver, {
     why: 'Stop interrupts the query but never calls `Query.stopTask` for a background task, as T3 Code does, so a backgrounded subagent keeps running (PAR-B).',
     fails: 'Stop reaches the busy subagent',
   },
-  title_stealth: {
-    why: 'A provider title with a banned word ("Claude Code session") reaches the page and window title. Owner: STL-1 (#59).',
-    fails: 'no title names a vendor or model',
-  },
 })

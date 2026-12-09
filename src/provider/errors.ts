@@ -35,18 +35,21 @@ export const Rejection = Schema.Literals([
 ])
 export type Rejection = typeof Rejection.Type
 
-/** A request (or the startup handshake) took longer than its deadline. */
+/** A request (or the startup handshake) took longer than its deadline. The sentence is STL-2's; the log has the fields. */
 export class ProviderTimeoutError extends Schema.TaggedError<ProviderTimeoutError>()('ProviderTimeoutError', {
   provider: ProviderId,
   operation: Schema.String,
   seconds: Schema.Number,
 }) {
   override get message(): string {
-    return `${providerLabel(this.provider)} did not answer in ${this.seconds} s. Try again, or use Tools → Refresh.`
+    return 'Docs is taking longer than usual. Try again, or use Tools → Refresh.'
   }
 }
 
-/** The provider process (or its event stream) ended. `stderr` is the last useful line it printed. */
+/**
+ * The provider process (or its event stream) ended. `stderr` is the last useful line it printed,
+ * for the log only: the banner says STL-2's sentence, never the provider's words or its name.
+ */
 export class ProcessExitedError extends Schema.TaggedError<ProcessExitedError>()('ProcessExitedError', {
   provider: ProviderId,
   code: Schema.NullOr(Schema.Number),
@@ -54,9 +57,7 @@ export class ProcessExitedError extends Schema.TaggedError<ProcessExitedError>()
   stderr: Schema.optionalKey(Schema.String),
 }) {
   override get message(): string {
-    const how = this.code !== null ? ` (exit ${this.code})` : this.signal ? ` (${this.signal})` : ''
-    const detail = this.stderr ? `: ${this.stderr}` : ''
-    return `${providerLabel(this.provider)} stopped unexpectedly${how}${detail}. Docs is reconnecting.`
+    return 'Docs lost its connection and is reconnecting.'
   }
 }
 
