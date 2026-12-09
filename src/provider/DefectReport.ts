@@ -83,7 +83,13 @@ export function errorLogFields(error: ExpectedError): Record<string, unknown> {
     case 'BinaryMissingError':
       return { error: error._tag, provider: error.provider, command: error.command }
     case 'ProviderRequestError':
-      return { error: error._tag, provider: error.provider, operation: error.operation, reason: error.reason }
+      return {
+        error: error._tag,
+        provider: error.provider,
+        operation: error.operation,
+        reason: error.reason,
+        failure: error.failure,
+      }
     case 'ProviderDefectError':
       return { error: error._tag, provider: error.provider, reportId: error.reportId }
     // The adapter's own hint (where to sign in), so the log says what the page cannot.

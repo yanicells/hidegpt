@@ -240,4 +240,16 @@ describe('errorLogFields', () => {
       stderrLength: 0,
     })
   })
+
+  it('logs a request error’s failure class beside its reason, never its detail', () => {
+    const error = new ProviderRequestError({
+      provider: 'codex',
+      operation: 'turn/start',
+      detail: 'ZZPROV quota text',
+      failure: 'usage_limit',
+    })
+    const fields = errorLogFields(error)
+    expect(fields).toMatchObject({ operation: 'turn/start', failure: 'usage_limit' })
+    expect(JSON.stringify(fields)).not.toContain('ZZPROV')
+  })
 })
