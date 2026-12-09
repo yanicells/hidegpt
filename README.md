@@ -186,7 +186,7 @@ keychain is never searched for a certificate.
 
 ## Provider compatibility
 
-Checked against Codex CLI **0.172.0** (27 November 2026), and on 5 November 2026
+Checked against Codex CLI **0.175.0** (9 December 2026), and on 5 November 2026
 against OpenCode **1.18.34** (through `@opencode-ai/sdk` 1.19) and Claude Code
 **2.1.318** (through `@anthropic-ai/claude-agent-sdk` 0.3.283). No check sent a
 prompt to a model.
