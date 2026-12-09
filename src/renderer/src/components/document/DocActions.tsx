@@ -1,13 +1,16 @@
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 
 import type { Snapshot } from '../../../../shared/model'
 import { dispatchToDocument } from '../../session-bridge'
+import { RenderErrorBoundary } from '../layout/RenderErrorBoundary'
 import { SparkIcon } from '../ui/Icons'
 import { MIcon } from '../ui/MaterialIcon'
 import { Menu, MenuTrigger } from '../ui/menu'
 import { MenuPanel } from '../ui/MenuPanel'
 import { Tip } from '../ui/tooltip'
-import { ShareDialog } from './ShareDialog'
+
+// The share dialog opens on a click, so its code loads then, not with the app.
+const ShareDialog = lazy(() => import('./ShareDialog').then((module) => ({ default: module.ShareDialog })))
 
 /**
  * Crops `history` (a 720-unit glyph) to an 864-unit view box, so its ink fills
@@ -21,7 +24,8 @@ const HISTORY_CROP = '48 -912 864 864'
  * (Drive's share dialog, and a caret menu of its quick actions), and the spark.
  */
 export function DocActions({ snap }: { snap: Snapshot }) {
-  const [sharing, setSharing] = useState(false)
+  // null until the dialog is first opened, so its chunk loads only then.
+  const [sharing, setSharing] = useState<boolean | null>(null)
   const [copied, setCopied] = useState(false)
   const canLoadEarlier = snap.hasOlder && !snap.loadingOlder && !snap.streaming
   const threadId = snap.route.kind === 'doc' ? snap.route.threadId : null
@@ -87,7 +91,13 @@ export function DocActions({ snap }: { snap: Snapshot }) {
       <span className="header-action spark" aria-hidden="true">
         <SparkIcon size={24} />
       </span>
-      <ShareDialog snap={snap} open={sharing} onOpenChange={setSharing} onCopyLink={copyLink} />
+      {sharing === null ? null : (
+        <RenderErrorBoundary fallback={null}>
+          <Suspense fallback={null}>
+            <ShareDialog snap={snap} open={sharing} onOpenChange={setSharing} onCopyLink={copyLink} />
+          </Suspense>
+        </RenderErrorBoundary>
+      )}
       {copied ? (
         <div className="snackbar" role="status">
           Link copied

@@ -601,7 +601,7 @@ describe('project navigation and creation', () => {
     const { calls } = mount({ projects: [projectFixture] })
     await user.click(screen.getByTestId('open-picker'))
     // A click only selects, as in Google Picker; Select opens it.
-    expect(screen.getByTestId('picker-select')).toBeDisabled()
+    expect(await screen.findByTestId('picker-select')).toBeDisabled()
     await user.click(await screen.findByTestId('picker-course'))
     await user.click(screen.getByTestId('picker-select'))
     expect(screen.getByTestId('recent-title')).toHaveTextContent('Course notes')
