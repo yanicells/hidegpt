@@ -2,7 +2,7 @@
 
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { emptySnapshot } from '../../../../shared/model'
 import { Toolbar } from './Toolbar'
@@ -30,6 +30,8 @@ describe('toolbar tool menus', () => {
       screen.getAllByRole('button', { name })[0]!.focus()
       await user.keyboard('{Enter}')
       await waitFor(() => expect(document.activeElement).toHaveAccessibleName(first))
+      // The palette's tips show on hover only, so its buttons name their shortcuts for keyboard users.
+      if (name === 'Align & indent') expect(document.activeElement).toHaveAttribute('aria-keyshortcuts', 'Meta+Shift+L')
       // One Escape closes the menu after arrowing in (an item's tooltip must not take the first press).
       await user.keyboard(name === 'Align & indent' ? '{ArrowRight}' : '{ArrowDown}')
       expect(document.activeElement).toHaveAccessibleName(next)
@@ -97,6 +99,7 @@ describe('toolbar tool menus', () => {
 
     const bullets = await openMenu(user, 'Bulleted list menu')
     expect(await within(bullets).findByRole('menuitem', { name: 'Disc, circle, square' })).toBeInTheDocument()
+    expect(within(bullets).getAllByRole('menuitem')[0]).toHaveAccessibleName('Disc, circle, square')
     await user.click(within(bullets).getByTestId('bullets-checklist'))
     const cascade = await waitFor(() => {
       const menus = screen.getAllByRole('menu')
@@ -104,5 +107,68 @@ describe('toolbar tool menus', () => {
       return menus[1]!
     })
     expect(within(cascade).getByRole('menuitem', { name: 'Checklist, cross out checked items' })).toBeInTheDocument()
+  })
+})
+
+/*
+ * The panels module before it has loaded: each test gets a fresh ToolMenus
+ * (so nothing is cached) and decides when, or whether, the panels arrive.
+ */
+describe('toolbar tool menus while their panels load', () => {
+  afterEach(() => {
+    vi.doUnmock('./ToolMenuPanels')
+    vi.resetModules()
+    vi.restoreAllMocks()
+  })
+
+  /** Renders a fresh toolbar whose panels import runs `load` each time it is tried. */
+  async function renderCold(load: () => Promise<void>) {
+    vi.resetModules()
+    vi.doMock('./ToolMenuPanels', async (importOriginal) => {
+      await load()
+      return importOriginal()
+    })
+    const { Toolbar: ColdToolbar } = await import('./Toolbar')
+    render(<ColdToolbar snap={emptySnapshot()} />)
+  }
+
+  it('drops a pending open when Escape is pressed and focus leaves before the load lands', async () => {
+    let release!: () => void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    await renderCold(() => held)
+    const user = userEvent.setup()
+
+    const align = screen.getAllByRole('button', { name: 'Align & indent' })[0]!
+    align.focus()
+    await user.keyboard('{Enter}')
+    await user.keyboard('{Escape}')
+    await user.tab()
+    const away = document.activeElement
+    expect(away).not.toBe(align)
+
+    release()
+    await held
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(document.activeElement).toBe(away)
+  })
+
+  it('stays closed when the load fails, and opens on the next try', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    let broken = true
+    await renderCold(async () => {
+      if (broken) throw new Error('chunk failed')
+    })
+    const user = userEvent.setup()
+
+    const numbered = screen.getAllByRole('button', { name: 'Numbered list menu' })[0]!
+    await user.click(numbered)
+    await waitFor(() => expect(error).toHaveBeenCalledWith('Toolbar menu failed to load', expect.any(Error)))
+    expect(screen.queryByRole('menu')).toBeNull()
+
+    broken = false
+    await user.click(numbered)
+    const menu = await screen.findByRole('menu')
+    expect(await within(menu).findAllByRole('menuitem')).toHaveLength(6)
   })
 })

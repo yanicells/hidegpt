@@ -15,7 +15,8 @@ import { Tip } from '../ui/tooltip'
  * use so the preview art and Base UI's radio items stay out of the entry chunk.
  */
 
-export type PaletteOption = { value: string; icon: MaterialIconName; name: string; keys: string }
+/** One align button: `keys` is the tip's hint, `shortcut` the same keys for aria-keyshortcuts. */
+export type PaletteOption = { value: string; icon: MaterialIconName; name: string; keys: string; shortcut: string }
 
 /** Docs' align palette: one pressed button among four, with Docs' tooltips. */
 export function AlignPalette({
@@ -36,6 +37,7 @@ export function AlignPalette({
             value={option.value}
             closeOnClick
             aria-label={option.name}
+            aria-keyshortcuts={option.shortcut}
             data-testid={`align-${option.value}`}
           >
             <MIcon name={option.icon} />

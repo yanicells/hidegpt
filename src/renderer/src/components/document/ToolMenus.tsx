@@ -1,4 +1,4 @@
-import { useState, useSyncExternalStore } from 'react'
+import { type KeyboardEvent, useRef, useState, useSyncExternalStore } from 'react'
 
 import { MIcon, type MaterialIconName } from '../ui/MaterialIcon'
 import { Menu, MenuPopup, MenuTrigger } from '../ui/menu'
@@ -20,25 +20,57 @@ type Panels = typeof import('./ToolMenuPanels')
  * every later open renders it at once.
  */
 let panels: Panels | undefined
-const loadPanels = () =>
-  import('./ToolMenuPanels').then((module) => {
-    panels = module
-    return module
-  })
-const preload = () => void loadPanels()
+let loading: Promise<Panels> | undefined
+
+/** Loads the panels once. A failed load is forgotten, so the next hover or open tries again. */
+function loadPanels(): Promise<Panels> {
+  loading ??= import('./ToolMenuPanels').then(
+    (module) => (panels = module),
+    (error: unknown) => {
+      loading = undefined
+      throw error
+    },
+  )
+  return loading
+}
+
+/** Warms the panels on hover or focus. A failure here is retried when the menu opens. */
+function preload() {
+  loadPanels().catch(() => undefined)
+}
 
 /**
- * Open state for a menu drawn from the panels. An open that beats the load
- * waits for it, so the popup never shows empty and Base UI still finds the
- * items, which lets a keyboard open focus the first one.
+ * Open state and trigger handlers for a menu drawn from the panels. An open
+ * that beats the load waits for it, so the popup never shows empty and Base
+ * UI still finds the items, which lets a keyboard open focus the first one.
+ * The wait is dropped if Escape is pressed or focus moves before the load
+ * lands, so a late load never pops a menu the user has left.
  */
 function usePanelMenu() {
   const [open, setOpen] = useState(false)
+  // Bumped by every open change and by Escape, so a pending open can tell it was superseded.
+  const request = useRef(0)
   const onOpenChange = (next: boolean) => {
-    if (!next || panels) setOpen(next)
-    else void loadPanels().then(() => setOpen(true))
+    const id = ++request.current
+    if (!next || panels) {
+      setOpen(next)
+      return
+    }
+    const focused = document.activeElement
+    loadPanels().then(
+      () => {
+        if (request.current === id && document.activeElement === focused) setOpen(true)
+      },
+      (error: unknown) => console.error('Toolbar menu failed to load', error),
+    )
   }
-  return { open, onOpenChange }
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key === 'Escape') request.current += 1
+  }
+  return {
+    root: { open, onOpenChange },
+    trigger: { onPointerEnter: preload, onFocus: preload, onKeyDown },
+  }
 }
 
 type Align = 'left' | 'center' | 'right' | 'justify'
@@ -71,11 +103,17 @@ function useParagraph(): Paragraph {
   return useSyncExternalStore(subscribe, () => paragraph)
 }
 
-const ALIGNS: ReadonlyArray<{ value: Align; icon: MaterialIconName; name: string; keys: string }> = [
-  { value: 'left', icon: 'format_align_left', name: 'Left align', keys: '⌘⇧L' },
-  { value: 'center', icon: 'format_align_center', name: 'Center align', keys: '⌘⇧E' },
-  { value: 'right', icon: 'format_align_right', name: 'Right align', keys: '⌘⇧R' },
-  { value: 'justify', icon: 'format_align_justify', name: 'Justify', keys: '⌘⇧J' },
+const ALIGNS: ReadonlyArray<{
+  value: Align
+  icon: MaterialIconName
+  name: string
+  keys: string
+  shortcut: string
+}> = [
+  { value: 'left', icon: 'format_align_left', name: 'Left align', keys: '⌘⇧L', shortcut: 'Meta+Shift+L' },
+  { value: 'center', icon: 'format_align_center', name: 'Center align', keys: '⌘⇧E', shortcut: 'Meta+Shift+E' },
+  { value: 'right', icon: 'format_align_right', name: 'Right align', keys: '⌘⇧R', shortcut: 'Meta+Shift+R' },
+  { value: 'justify', icon: 'format_align_justify', name: 'Justify', keys: '⌘⇧J', shortcut: 'Meta+Shift+J' },
 ]
 
 /** Picks an align by its palette value. */
@@ -90,14 +128,13 @@ export function AlignMenu() {
   const current = ALIGNS.find((option) => option.value === align) ?? ALIGNS[0]
   const menu = usePanelMenu()
   return (
-    <Menu modal={false} orientation="horizontal" {...menu}>
+    <Menu modal={false} orientation="horizontal" {...menu.root}>
       <Tip label="Align & indent">
         <MenuTrigger
           className="toolbar-icon tb-menu with-caret fold-align"
           aria-label="Align & indent"
           data-testid="tool-align"
-          onPointerEnter={preload}
-          onFocus={preload}
+          {...menu.trigger}
         >
           <MIcon name={current.icon} />
           <MIcon name="arrow_drop_down" className="tb-caret" />
@@ -187,15 +224,9 @@ export function ListTool({ kind }: { kind: ListKind }) {
       <Tip label={`${tool.name} (${tool.keys})`}>
         <MIcon name={tool.icon} className="tb-split-icon" />
       </Tip>
-      <Menu modal={false} {...menu}>
+      <Menu modal={false} {...menu.root}>
         <Tip label={tool.menu}>
-          <MenuTrigger
-            className="tb-caret"
-            aria-label={tool.menu}
-            data-testid={`tool-${kind}`}
-            onPointerEnter={preload}
-            onFocus={preload}
-          >
+          <MenuTrigger className="tb-caret" aria-label={tool.menu} data-testid={`tool-${kind}`} {...menu.trigger}>
             <MIcon name="arrow_drop_down" />
           </MenuTrigger>
         </Tip>
