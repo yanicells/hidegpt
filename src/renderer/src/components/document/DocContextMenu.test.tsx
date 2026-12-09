@@ -1,6 +1,6 @@
 /** @vitest-environment jsdom */
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useRef } from 'react'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
@@ -189,6 +189,30 @@ describe('DocContextMenu', () => {
     const link = screen.getByTestId('source')
     link.focus()
     fireEvent.contextMenu(link)
+    await screen.findByTestId('doc-context-menu')
+    row('copy-link').closest<HTMLElement>('[role="menu"]')?.focus()
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByTestId('doc-context-menu')).not.toBeInTheDocument())
+    expect(link).toHaveFocus()
+  })
+
+  it('ignores a press that came over a second before the menu, which was a left click', async () => {
+    const user = userEvent.setup()
+    mount()
+    const at = (event: Event, ms: number) => Object.defineProperty(event, 'timeStamp', { value: ms })
+    const composer = screen.getByTestId('composer')
+    composer.focus()
+    const text = screen.getByTestId('text')
+    const press = createEvent.mouseDown(text)
+    at(press, 1_000)
+    fireEvent(text, press)
+
+    // Later, the context-menu key on a focused link.
+    const link = screen.getByTestId('source')
+    link.focus()
+    const menu = createEvent.contextMenu(link)
+    at(menu, 5_000)
+    fireEvent(link, menu)
     await screen.findByTestId('doc-context-menu')
     row('copy-link').closest<HTMLElement>('[role="menu"]')?.focus()
     await user.keyboard('{Escape}')
