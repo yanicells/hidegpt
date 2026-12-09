@@ -1,5 +1,6 @@
 import { platform } from '../../session-bridge'
-import { SHORTCUTS, shortcutLabel, type Shortcut } from '../../shortcuts'
+import { shortcutLabel } from '../../shortcutLabel'
+import { SHORTCUTS, type Shortcut } from '../../shortcuts'
 import { Dialog, DialogClose, DialogPopup, DialogTitle } from '../ui/dialog'
 import { MIcon } from '../ui/MaterialIcon'
 

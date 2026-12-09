@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import { matchesShortcut, SHORTCUTS, shortcutLabel } from './shortcuts'
+import { shortcutLabel } from './shortcutLabel'
+import { matchesShortcut, SHORTCUTS } from './shortcuts'
 
 const press = (
   key: string,
