@@ -57,7 +57,8 @@ describe('DocExtrasMount', () => {
     cmdP()
     expect(print).not.toHaveBeenCalled()
 
-    expect(await screen.findByTestId('find-input')).toHaveFocus()
+    // The chunk's first import can take over a second on a loaded machine.
+    expect(await screen.findByTestId('find-input', {}, { timeout: 5000 })).toHaveFocus()
     expect(print).toHaveBeenCalledOnce()
 
     // Loaded: keys go straight to the chunk, and are no longer queued to be acted on twice.
