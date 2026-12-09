@@ -99,17 +99,24 @@ of 2) and `cap`, an absolute max that the 10% rule never goes above. `--update` 
 three.
 
 A cap is for a size a change brought down to a target, where 10% would let the gain erode.
-`static.renderer_entry_js_kb` gets a cap of 500 (the B3 target) once B3 (#88) merges:
-pending until then, since today's entry (570 KB) is over it.
+A metric over its cap reads `OVER ITS CAP of 500 by 1.1 (a target set by hand)` in the
+table, and the check ends with what to do: cut the bundle, or raise `cap` and say why.
 
-The stale rule does not make the cap redundant. It fires only if B3 takes the entry more
-than 10% under its `low`, below 512.9 KB. B3 measured a cut of about 50 KB (547 to 497.5
-KB, on a base before the UI merge); the same cut from 570 lands near 520, above that min,
-so the check would pass with no re-baseline and the max would stay at 627. And when the
-stale rule does fire, the re-baseline it asks for sets the max 10% over the new size (550
-for 500), so the entry could still grow back past the target. The cap holds the max at 500
-whatever the baseline; the min still follows the measured size, so a further cut is still
-caught as stale.
+`static.renderer_entry_js_kb` gets a cap of 500 (the B3 target) once B3 (#88) merges:
+pending until then, since today's entry (570 KB) is over it. The cap is checked against
+the renderer JS the window loads before first paint: every `.js` file that
+`out/renderer/index.html` names (the entry script and its modulepreloads), summed
+uncompressed, in KiB (bytes / 1024). Lazy chunks do not count. B3 measures 494.0 KB alone;
+with UI-18 and UI-17 on top it measures 513,168 bytes, 501.1 KB, which the check reports
+as 1.1 over the cap.
+
+The stale rule does not make the cap redundant. B3 takes the entry from 570 to 494 KB,
+13% down and under its min (512.9), so the check fails as stale and asks for a
+re-baseline. But the re-baseline sets the max 10% over the new size (543.4 for 494), so
+without a cap the entry could grow back past the target. A smaller cut (under 10%) would
+not fire the stale rule at all, and the max would stay at 627. The cap holds the max at
+500 whatever the baseline; the min still follows the measured size, so a further cut is
+still caught as stale.
 
 ## When a budget fails, or a count moves on purpose
 
