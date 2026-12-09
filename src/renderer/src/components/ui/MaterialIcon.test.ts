@@ -8,34 +8,32 @@ import { opticalSize } from './MaterialIcon'
 import { SYMBOLS } from './symbols'
 
 const RENDERER = join(import.meta.dirname, '../..')
+const MATERIAL_ICON = 'components/ui/MaterialIcon.tsx'
 
 /**
- * The only non-literal MIcon names: per file, the function that passes one of its
- * own parameters to MIcon, and the expression it passes. The names behind them are
- * read where they are written: any `icon: '...'` property or `icon="..."` attribute
- * (menu items, AccountMenu's rows), and a component's forwarded prop on its JSX tag
- * (`<Decor name="..." />`). A branch that forwards a new prop to MIcon adds it here.
+ * Components that pass one of their own props straight to MIcon (`<MIcon name={name} />`),
+ * per file: component -> prop. The names come from that prop on the component's JSX tags
+ * (`<Decor name="..." />`). A name read from an object's `icon` field (`option.icon`)
+ * needs no entry: every `icon:` property and `icon=` attribute is collected where written.
  */
 const FORWARDERS: Record<string, Record<string, string>> = {
-  'components/ui/MenuPanel.tsx': { RowBody: 'item.icon' },
   'components/layout/AccountMenu.tsx': { AccountAction: 'icon' },
   'components/document/ToolbarTools.tsx': { MarkToggle: 'name', Decor: 'name', ToolButton: 'name' },
 }
+const FORWARDED_PROPS = new Map(Object.values(FORWARDERS).flatMap((components) => Object.entries(components)))
 
-/** Components that forward a prop of their own straight to MIcon, and that prop (Decor: name). */
-const FORWARDED_PROPS = new Map(
-  Object.values(FORWARDERS).flatMap((functions) =>
-    Object.entries(functions).filter(([, expression]) => /^\w+$/.test(expression)),
+/** The file each component that reaches MIcon is defined in: MIcon itself and the forwarders. */
+const HOMES = new Map<string, string>([
+  ['MIcon', MATERIAL_ICON],
+  ...Object.entries(FORWARDERS).flatMap(([file, components]) =>
+    Object.keys(components).map((name): [string, string] => [name, file]),
   ),
-)
+])
 
-function sourceFiles(dir: string): string[] {
-  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-    const path = join(dir, entry.name)
-    if (entry.isDirectory()) return sourceFiles(path)
-    return /\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name) && entry.name !== 'symbols.ts' ? [path] : []
-  })
-}
+/** Module specifiers that resolve to one of those files ('../ui/MaterialIcon', './ToolbarTools'). */
+const homeModule = new RegExp(
+  `(^|/)(${[...new Set(HOMES.values())].map((file) => file.replace(/^.*\//, '').replace(/\.tsx$/, '')).join('|')})$`,
+)
 
 /**
  * Splits a name expression into the string literals it can evaluate to and the
@@ -61,22 +59,41 @@ function leaves(node: ts.Node): { names: string[]; reads: ts.Node[] } {
   return { names: [], reads: [node] }
 }
 
-/** Reading another object's `icon` (`mode.icon`) adds no names: every `icon:` property is collected where it is written. */
+/** Reading an object's `icon` (`option.icon`) adds no names: every `icon:` property is collected where it is written. */
 const readsIconField = (node: ts.Node) => ts.isPropertyAccessExpression(node) && node.name.text === 'icon'
 
-/** Where `MIcon` may appear: a JSX tag, an import under its own name, or its definition in MaterialIcon.tsx. */
-function plainMIconUse(node: ts.Identifier, file: string): boolean {
+/**
+ * Where MIcon and the forwarders may appear: a JSX tag, an import under their own
+ * name, or their definition in their own file. Anything else (an alias, a variable,
+ * `createElement(MIcon)`) could draw names the scan never sees.
+ */
+function plainUse(node: ts.Identifier, file: string): boolean {
   const parent = node.parent
   if (ts.isJsxOpeningElement(parent) || ts.isJsxSelfClosingElement(parent) || ts.isJsxClosingElement(parent)) {
     return parent.tagName === node
   }
-  if (ts.isFunctionDeclaration(parent)) return parent.name === node && file === 'components/ui/MaterialIcon.tsx'
+  if (ts.isFunctionDeclaration(parent)) return parent.name === node && file === HOMES.get(node.text)
   return ts.isImportSpecifier(parent) && !parent.propertyName
 }
 
-/** Whether `name` is declared in `fn` only once, by one of its parameters (so it can't be a local stand-in). */
+/** Whether a module specifier is a plain named import (`import { MIcon } from ...`), the only way in. */
+function namedImport(specifier: ts.StringLiteral): boolean {
+  const clause = ts.isImportDeclaration(specifier.parent) ? specifier.parent.importClause : undefined
+  return !!clause && !clause.name && !!clause.namedBindings && ts.isNamedImports(clause.namedBindings)
+}
+
+/** Every identifier inside a node (the targets of an assignment). */
+function identifiers(node: ts.Node): string[] {
+  return ts.isIdentifier(node) ? [node.text] : node.getChildren().flatMap(identifiers)
+}
+
+/**
+ * Whether `name` is declared in `fn` only once, by one of its parameters, with no
+ * default and never assigned: then a read of it is the prop as the caller passed it.
+ */
 function boundOnlyByParameter(fn: ts.FunctionDeclaration, name: string): boolean {
   const declarations: ts.Node[] = []
+  let assigned = false
   const visit = (node: ts.Node) => {
     if (
       (ts.isVariableDeclaration(node) ||
@@ -90,45 +107,55 @@ function boundOnlyByParameter(fn: ts.FunctionDeclaration, name: string): boolean
     ) {
       declarations.push(node)
     }
+    if (
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+      node.operatorToken.kind <= ts.SyntaxKind.LastAssignment &&
+      identifiers(node.left).includes(name)
+    ) {
+      assigned = true
+    }
     ts.forEachChild(node, visit)
   }
   ts.forEachChild(fn, visit)
   const [only] = declarations
-  return declarations.length === 1 && fn.parameters.some((param) => param.pos <= only.pos && only.end <= param.end)
+  return (
+    declarations.length === 1 &&
+    !assigned &&
+    !((ts.isParameter(only) || ts.isBindingElement(only)) && only.initializer) &&
+    fn.parameters.some((param) => param.pos <= only.pos && only.end <= param.end)
+  )
 }
 
-/**
- * Whether a non-literal MIcon name is a listed forward: the exact expression
- * FORWARDERS gives for its enclosing function, rooted in that function's parameter.
- */
-function isForward(read: ts.Node, file: string, source: ts.SourceFile): boolean {
+/** Whether a non-literal MIcon name is a listed forwarder's own prop, read as passed. */
+function isForward(read: ts.Node, file: string): boolean {
   let fn: ts.Node | undefined = read.parent
   while (fn && !ts.isFunctionLike(fn)) fn = fn.parent
-  if (!fn || !ts.isFunctionDeclaration(fn) || !fn.name) return false
-  if (FORWARDERS[file]?.[fn.name.text] !== read.getText(source)) return false
-  let root = read
-  while (ts.isPropertyAccessExpression(root)) root = root.expression
-  return ts.isIdentifier(root) && boundOnlyByParameter(fn, root.text)
+  if (!fn || !ts.isFunctionDeclaration(fn) || !fn.name || !ts.isIdentifier(read)) return false
+  return FORWARDERS[file]?.[fn.name.text] === read.text && boundOnlyByParameter(fn, read.text)
 }
 
 /**
- * Every Material Symbol the renderer draws, as `name@opsz`, read from the source:
- * each `<MIcon>`'s name and size, plus the names forwarded through props.
- * `unresolved` lists the sites the scan can't evaluate. It is a syntactic scan, not
- * a type check: it trusts that every `icon` field is written in the renderer (none
- * exists outside it), and a deliberately computed lookup (`UI['MI' + 'con']`) gets
- * past it; MIcon's fallback then draws the other cut rather than nothing.
+ * Every Material Symbol some renderer sources draw, as `name@opsz`, read from the
+ * source: each `<MIcon>`'s name and size, plus the names forwarded through props and
+ * `icon` fields. `unresolved` lists the sites the scan can't evaluate. It is a syntactic
+ * scan, so it trusts one thing: every `icon` field is written in the renderer as an
+ * `icon:` property or `icon=` attribute (none comes from data or from outside it).
  */
-function drawnIcons() {
+function scan(sources: Array<{ file: string; text: string }>) {
   const drawn = new Set<string>()
   const forwarded = new Set<string>()
   const forwardedSizes = new Set<number>()
   const unresolved: string[] = []
 
-  for (const path of sourceFiles(RENDERER)) {
-    const file = relative(RENDERER, path)
-    const text = readFileSync(path, 'utf8')
-    const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true)
+  for (const { file, text } of sources) {
+    const source = ts.createSourceFile(
+      file,
+      text,
+      ts.ScriptTarget.Latest,
+      true,
+      file.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+    )
     const where = (node: ts.Node) => `${file}:${source.getLineAndCharacterOfPosition(node.getStart()).line + 1}`
 
     /** Collects a forwarded name expression: literals, or reads of another `icon` field. */
@@ -139,18 +166,21 @@ function drawnIcons() {
     }
 
     const visit = (node: ts.Node) => {
-      if (ts.isIdentifier(node) && node.text === 'MIcon' && !plainMIconUse(node, file)) {
-        unresolved.push(`${where(node)} MIcon used outside a JSX tag`)
+      if (ts.isIdentifier(node) && HOMES.has(node.text) && !plainUse(node, file)) {
+        unresolved.push(`${where(node)} ${node.text} used outside a JSX tag`)
       }
-      if ((ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) && node.text === 'MIcon') {
-        unresolved.push(`${where(node)} MIcon looked up by name`)
+      if ((ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) && HOMES.has(node.text)) {
+        unresolved.push(`${where(node)} ${node.text} looked up by name`)
+      }
+      if (ts.isStringLiteral(node) && homeModule.test(node.text) && !namedImport(node)) {
+        unresolved.push(`${where(node)} ${node.text} reached other than by a named import`)
       }
       if (ts.isJsxSelfClosingElement(node) || ts.isJsxOpeningElement(node)) {
         const tag = node.tagName.getText(source)
         const attrs = new Map<string, ts.JsxAttribute>()
         for (const attr of node.attributes.properties) {
           if (ts.isJsxAttribute(attr)) attrs.set(attr.name.getText(source), attr)
-          else if (tag === 'MIcon') unresolved.push(`${where(attr)} spread props`)
+          else if (HOMES.has(tag)) unresolved.push(`${where(attr)} spread props`)
         }
         if (tag === 'MIcon') {
           const size = attrs.get('size')?.initializer
@@ -164,7 +194,7 @@ function drawnIcons() {
           const { names, reads } = name ? leaves(name) : { names: [], reads: [node] }
           for (const icon of names) drawn.add(`${icon}@${opsz}`)
           for (const read of reads) {
-            if (isForward(read, file, source)) forwardedSizes.add(opsz)
+            if (readsIconField(read) || isForward(read, file)) forwardedSizes.add(opsz)
             else unresolved.push(`${where(node)} name`)
           }
         } else {
@@ -192,10 +222,19 @@ function drawnIcons() {
   return { drawn: [...drawn].sort(), unresolved }
 }
 
+function rendererSources(dir = RENDERER): Array<{ file: string; text: string }> {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(dir, entry.name)
+    if (entry.isDirectory()) return rendererSources(path)
+    if (!/\.tsx?$/.test(entry.name) || /\.test\.tsx?$/.test(entry.name) || entry.name === 'symbols.ts') return []
+    return [{ file: relative(RENDERER, path), text: readFileSync(path, 'utf8') }]
+  })
+}
+
 describe('Material Symbols', () => {
   it('ship exactly the icons and optical sizes the renderer draws', () => {
-    const { drawn, unresolved } = drawnIcons()
-    // A site the scan can't read: use a literal name and size, or list the forwarding expression in FORWARDERS.
+    const { drawn, unresolved } = scan(rendererSources())
+    // A site the scan can't read: use a literal name and size, an `icon` field, or a FORWARDERS entry.
     expect(unresolved).toEqual([])
     const shipped = Object.entries(SYMBOLS)
       .flatMap(([name, cuts]) => Object.keys(cuts).map((opsz) => `${name}@${opsz}`))
@@ -206,5 +245,52 @@ describe('Material Symbols', () => {
 
   it('draw up to 20px from the 20px cut and larger sizes from the 24px cut', () => {
     expect([14.4, 18, 20, 20.5, 24, 36].map(opticalSize)).toEqual([20, 20, 20, 24, 24, 24])
+  })
+})
+
+describe('the icon scan', () => {
+  const one = (file: string, text: string) => scan([{ file, text }])
+
+  it('reads names from icon fields through a .map arrow', () => {
+    const result = one(
+      'components/document/Palette.tsx',
+      `import { MIcon } from '../ui/MaterialIcon'
+       const OPTIONS = [{ icon: 'apps' }, { icon: 'menu' }]
+       export const List = () => OPTIONS.map((option) => <MIcon name={option.icon} size={24} />)`,
+    )
+    expect(result).toEqual({ drawn: ['apps@24', 'menu@24'], unresolved: [] })
+  })
+
+  it('rejects a forwarded prop with a default', () => {
+    const result = one(
+      'components/layout/AccountMenu.tsx',
+      `import { MIcon } from '../ui/MaterialIcon'
+       function AccountAction({ icon = 'apps' }: { icon?: 'apps' }) {
+         return <MIcon name={icon} />
+       }`,
+    )
+    expect(result.unresolved).toEqual(['components/layout/AccountMenu.tsx:3 name'])
+  })
+
+  it('rejects spread props on a forwarder', () => {
+    const result = one(
+      'components/document/Toolbar.tsx',
+      `import { ToolButton } from './ToolbarTools'
+       const SPELL = { name: 'apps', label: 'Spelling' } as const
+       export const Tools = () => <ToolButton {...SPELL} onClick={() => {}} />`,
+    )
+    expect(result.unresolved).toEqual(['components/document/Toolbar.tsx:3 spread props'])
+  })
+
+  it('rejects a namespace import of MaterialIcon', () => {
+    const result = one(
+      'components/home/Glyphs.tsx',
+      `import * as UI from '../ui/MaterialIcon'
+       export const G = () => <UI.MIcon name="apps" />`,
+    )
+    expect(result.unresolved).toEqual([
+      'components/home/Glyphs.tsx:1 ../ui/MaterialIcon reached other than by a named import',
+      'components/home/Glyphs.tsx:2 MIcon used outside a JSX tag',
+    ])
   })
 })
