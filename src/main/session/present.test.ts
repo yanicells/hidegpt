@@ -150,6 +150,28 @@ describe('present', () => {
     expect(typed('file_change', { legacy: { title: 'Edit files?' } })).toMatchObject({ body: 'ZZPROV wants this' })
   })
 
+  it('asks a tool permission by its step’s kind, and names an app only by its neutral name', () => {
+    const asked = (tool: ToolKind, extra: Partial<RequestItem> = {}) =>
+      presentItem({ ...request('tool_access', 'pending'), detail: 'ZZPROV wants this', tool, ...extra })
+    expect(asked('command', { subject: 'git status' })).toMatchObject({
+      title: 'Run this command?',
+      body: 'git status',
+      suggestion: 'add',
+    })
+    expect(asked('web_search', { subject: 'week 3' })).toMatchObject({ title: 'Look this up online?', body: 'week 3' })
+    expect(asked('mcp_tool', { app: 'claude_ai_Notion', subject: 'notes' })).toMatchObject({
+      title: 'Use Notion?',
+      body: 'notes',
+    })
+    // Nothing neutral is left of the app's name: the card asks like any other step.
+    expect(asked('mcp_tool', { app: 'openai' })).toMatchObject({ title: 'Allow this step?', body: '' })
+    for (const kind of ToolKind.literals) {
+      const block = asked(kind, { app: 'claude_server' })
+      expect(stealthViolations(JSON.stringify(block)), kind).toEqual([])
+      expect(JSON.stringify(block)).not.toContain('ZZPROV')
+    }
+  })
+
   it('titles a connected app’s call by its neutral app and tool names', () => {
     const call = (status: ToolItem['status'], subject: string | null, name?: string) =>
       presentItem(tool('mcp_tool', status, { subject, ...(name === undefined ? {} : { name }), output: '' }))

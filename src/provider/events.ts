@@ -143,6 +143,14 @@ export const RequestItem = Schema.Struct({
   detail: Schema.String,
   fields: Schema.Array(ApprovalField),
   questions: Schema.Array(ApprovalQuestion),
+  /**
+   * A `tool_access` request asking before one tool call runs (Claude's `canUseTool`): the kind
+   * of step it is, so the card asks by kind ("Run this command?"), and `subject` is what the
+   * step touches. Never the tool's own name.
+   */
+  tool: Schema.optionalKey(ToolKind),
+  /** A connected app's raw server name when `tool` is `mcp_tool`; `present.ts` names it neutrally. Data. */
+  app: Schema.optionalKey(Schema.String),
   legacy: Legacy,
 })
 export type RequestItem = typeof RequestItem.Type

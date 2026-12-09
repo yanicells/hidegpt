@@ -177,6 +177,8 @@ export const toolRequestTitle = (kind: ToolKind, app = ''): string =>
  * its neutral name is known ("Continue with Notion?").
  */
 function requestTitle(item: RequestItem): string {
+  // A tool permission asks by the step's kind; an app is named only by what is neutral in its name.
+  if (item.tool) return toolRequestTitle(item.tool, item.app ? neutralizeName(item.app, '') : '')
   if (item.request === 'tool_access' && item.subject) return `Continue with ${displayServerName(item.subject)}?`
   return REQUESTS[item.request].title
 }
@@ -187,6 +189,8 @@ function requestTitle(item: RequestItem): string {
  * a fixed Docs sentence.
  */
 function requestBody(item: RequestItem): string {
+  // A tool permission shows what the step touches: the command, the path, the query.
+  if (item.tool) return item.subject ?? ''
   switch (item.request) {
     case 'file_change':
       return 'Accept to apply these changes to your files.'
