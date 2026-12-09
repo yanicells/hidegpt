@@ -25,6 +25,7 @@ import * as Queue from 'effect/Queue'
 import * as Scope from 'effect/Scope'
 import * as Stream from 'effect/Stream'
 
+import { presentDecline } from '../main/session/present'
 import { logDefects, reportDefect } from '../provider/DefectReport'
 import {
   BinaryMissingError,
@@ -334,7 +335,7 @@ export function make(
             const abort = () =>
               resume(
                 emit({ type: 'resolved', threadId, blockId: id, resolved: 'skipped' }).pipe(
-                  Effect.as(deny('Cancelled.')),
+                  Effect.as(deny(presentDecline('stopped'))),
                 ),
               )
             if (options.signal.aborted) abort()
@@ -351,7 +352,7 @@ export function make(
           ([id, pending]) =>
             Effect.gen(function* () {
               approvals.delete(id)
-              if (yield* Deferred.succeed(pending.decision, deny('The document closed.'))) {
+              if (yield* Deferred.succeed(pending.decision, deny(presentDecline('closed')))) {
                 yield* emit({ type: 'resolved', threadId, blockId: id, resolved: 'skipped' })
               }
             }),
@@ -473,7 +474,7 @@ export function make(
                       // A Docs bug building the request: report it and refuse the tool, so the turn goes on.
                       Effect.catchCauseIf(
                         (cause) => !Cause.hasInterruptsOnly(cause),
-                        (cause) => Effect.as(reportDefect(cause), deny(DEFECT_MESSAGE)),
+                        (cause) => Effect.as(reportDefect(cause), deny(presentDecline('failed'))),
                       ),
                     ),
                   ),
@@ -686,10 +687,10 @@ export function make(
             const result: PermissionResult = pending.questions
               ? reply.accept
                 ? questionAnswers(pending.input, pending.questions, reply.answers)
-                : deny('The person skipped these questions.')
+                : deny(presentDecline('questions_declined'))
               : reply.accept
                 ? { behavior: 'allow', updatedInput: pending.input }
-                : deny('The person skipped this step.')
+                : deny(presentDecline('declined'))
             approvals.delete(approvalId)
             yield* Deferred.succeed(pending.decision, result)
           }),

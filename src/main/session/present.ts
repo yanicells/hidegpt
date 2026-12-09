@@ -388,3 +388,19 @@ const REFUSALS = {
 export type Refusal = keyof typeof REFUSALS
 
 export const presentRefusal = (refusal: Refusal): string => REFUSALS[refusal]
+
+/**
+ * What a provider tells its model when a step doesn't go ahead (PAR-D item 4).
+ * The model reads these and may repeat them, so they say only what happened,
+ * in the same plain words as the page.
+ */
+const DECLINES = {
+  declined: 'The person declined this step.',
+  questions_declined: 'The person chose not to answer these questions.',
+  stopped: 'The person stopped this answer.',
+  closed: 'The document was closed.',
+  failed: 'This step couldn’t run.',
+} as const
+export type Decline = keyof typeof DECLINES
+
+export const presentDecline = (decline: Decline): string => DECLINES[decline]

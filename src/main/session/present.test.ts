@@ -40,10 +40,12 @@ import {
   presentFailure,
   presentItem,
   presentItems,
+  presentDecline,
   presentRefusal,
   presentReport,
   presentTitle,
   questionLabel,
+  type Decline,
   type Refusal,
   toolRequestTitle,
   toolTitle,
@@ -192,6 +194,7 @@ describe('present', () => {
 
   it('words what adapters fill in without naming a model or vendor', () => {
     const refusals: Refusal[] = ['failed', 'open_elsewhere', 'request_closed', 'sign_in_unsupported']
+    const declines: Decline[] = ['declined', 'questions_declined', 'stopped', 'closed', 'failed']
     const sentences = [
       UNTITLED_DOCUMENT,
       HIDDEN_REPLY,
@@ -199,6 +202,7 @@ describe('present', () => {
       optionLabel(1),
       questionLabel(0),
       ...refusals.map(presentRefusal),
+      ...declines.map(presentDecline),
     ]
     for (const sentence of sentences) expect(stealthViolations(sentence), sentence).toEqual([])
     expect(optionLabel(1)).toBe('Option 2')

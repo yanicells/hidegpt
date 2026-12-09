@@ -14,6 +14,7 @@ import * as Scope from 'effect/Scope'
 import * as Stream from 'effect/Stream'
 import * as TestClock from 'effect/testing/TestClock'
 
+import { presentDecline } from '../main/session/present'
 import * as ProcessSupervisor from '../provider/ProcessSupervisor'
 import { DEFECT_MESSAGE } from '../provider/errors'
 import type {
@@ -416,7 +417,10 @@ describe('ClaudeAdapter', () => {
           },
         })
         const asked = fake.queries[0]!.askTool('Bash', input, 'toolu_1')
-        expect(yield* Effect.promise(() => asked.result)).toEqual({ behavior: 'deny', message: DEFECT_MESSAGE })
+        expect(yield* Effect.promise(() => asked.result)).toEqual({
+          behavior: 'deny',
+          message: presentDecline('failed'),
+        })
       }).pipe(Effect.provide(Logger.layer([capture])))
       expect(logged).toEqual([expect.stringContaining('preview bug')])
     }),
