@@ -44,7 +44,8 @@ export type Rejection = typeof Rejection.Type
  */
 const WENT_WRONG: Record<Rejection, boolean> = {
   nothing_to_send: false,
-  busy: false,
+  // From an adapter, busy means main and the adapter disagree on whether a turn is open.
+  busy: true,
   document_gone: false,
   document_missing: true,
   stop_failed: false,
@@ -53,6 +54,7 @@ const WENT_WRONG: Record<Rejection, boolean> = {
   sign_in_elsewhere: false,
   tools_in_terminal: false,
   attachment_unreadable: true,
+  // Not a disagreement: the turn can end while main's reply is on its way (TurnController.resolveApproval).
   request_gone: false,
   answer_refused: true,
   no_model: false,
@@ -107,16 +109,21 @@ export class NotLoggedInError extends Schema.TaggedError<NotLoggedInError>()('No
   }
 }
 
+/** A request error the adapter could class like a failed turn: the page says that class's sentence. */
+export const RequestFailureClass = Schema.Literals(['usage_limit', 'auth'])
+
 /**
  * The provider answered with an error, or the adapter refused the request.
- * `detail` is the provider's own text and never reaches the page; `reason`,
- * when the adapter knows it, picks the page's sentence.
+ * `detail` is the provider's own text and never reaches the page. `reason`
+ * (a refusal) or `failure` (a turn failure class), when the adapter knows one,
+ * picks the page's sentence.
  */
 export class ProviderRequestError extends Schema.TaggedError<ProviderRequestError>()('ProviderRequestError', {
   provider: ProviderId,
   operation: Schema.String,
   detail: Schema.String,
   reason: Schema.optionalKey(Rejection),
+  failure: Schema.optionalKey(RequestFailureClass),
 }) {
   override get message(): string {
     return this.detail
@@ -125,12 +132,14 @@ export class ProviderRequestError extends Schema.TaggedError<ProviderRequestErro
 
 /**
  * A command needs a connection that is not up (still connecting, or failed).
- * `detail`, when it failed, is why, as `present.ts` worded it from the
- * library's `connectFailure` (never an adapter's text).
+ * When it failed, `detail` is why, as `present.ts` worded the library's
+ * `connectFailure` (never an adapter's text), and `reportId` is the id that
+ * failure was logged under.
  */
 export class ProviderNotReadyError extends Schema.TaggedError<ProviderNotReadyError>()('ProviderNotReadyError', {
   provider: ProviderId,
   detail: Schema.NullOr(Schema.String),
+  reportId: Schema.optionalKey(Schema.String),
 }) {
   override get message(): string {
     return this.detail ?? `${providerLabel(this.provider)} is not connected yet.`

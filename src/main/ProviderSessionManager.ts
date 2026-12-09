@@ -154,11 +154,9 @@ export const make = (options: ManagerOptions) =>
         )
         const session = sessions.get(id)
         if (Option.isSome(lib) && lib.value.status === 'ready' && session) return session
-        // A library that failed to connect: its banner's sentence, so both read alike.
-        const failure = Option.isSome(lib) ? lib.value.connectFailure : null
-        return yield* Effect.fail(
-          new ProviderNotReadyError({ provider: id, detail: failure ? presentReport(failure, 'connect') : null }),
-        )
+        // A library that failed to connect: its banner's sentence and report id, so both read alike.
+        const detail = Option.isSome(lib) ? S.notReadyDetail(lib.value) : { detail: null }
+        return yield* Effect.fail(new ProviderNotReadyError({ provider: id, ...detail }))
       })
 
     const ensureConnection = (id: ProviderId) =>
@@ -205,7 +203,7 @@ export const make = (options: ManagerOptions) =>
           )
           sessions.set(id, session)
           const startedAt = yield* now
-          yield* updateLibrary(id, (lib) => ({ ...lib, status: 'ready', error: null }))
+          yield* updateLibrary(id, (lib) => ({ ...lib, status: 'ready', error: null, connectFailure: null }))
           yield* Effect.logDebug('Connected')
           // A defect here would otherwise show "ready" with nothing loaded; say so instead.
           yield* Effect.all([refreshCatalog(id), reloadDisplayed(id, session)], {

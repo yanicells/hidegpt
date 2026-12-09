@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { AssistantItem, Failure, Item, RequestItem, RequestStatus } from '../../provider/events'
 import type { OpenedThread } from '../../provider/ProviderAdapter'
+import { ProviderRequestError } from '../../provider/errors'
 import { diffSnapshot } from '../../shared/snapshot-patch'
 import * as S from './state'
 
@@ -297,5 +298,28 @@ describe('session state', () => {
       S.applyThreadEvent(state, 'codex', { type: 'item.delta', threadId: 'thr_1', itemId: 'a1', delta: ' World' }, 2),
     )
     expect(diffSnapshot(before, after)).toEqual({ fields: {}, blocks: { length: 1, append: [[0, ' World']] } })
+  })
+})
+
+describe('notReadyDetail', () => {
+  const refused = new ProviderRequestError({ provider: 'codex', operation: 'initialize', detail: 'ZZPROV refused' })
+  const failed = (connectFailure: S.Library['connectFailure']): S.Library => ({
+    ...S.initialState('codex', () => '/tmp/docs').libraries.codex,
+    status: 'error',
+    error: 'ZZPROV notice',
+    connectFailure,
+  })
+
+  it('words a failed connect from its report, never from the banner text', () => {
+    expect(S.notReadyDetail(failed({ error: refused, reportId: '3f2a9c1e' }))).toEqual({
+      detail: 'Docs couldn’t connect. Try again.',
+      reportId: '3f2a9c1e',
+    })
+    expect(S.notReadyDetail(failed(null))).toEqual({ detail: null })
+  })
+
+  it('has nothing to add while the library is still connecting', () => {
+    const connecting = { ...failed({ error: refused, reportId: '3f2a9c1e' }), status: 'connecting' as const }
+    expect(S.notReadyDetail(connecting)).toEqual({ detail: null })
   })
 })
