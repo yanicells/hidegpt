@@ -2,7 +2,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { CURRENT_HIGHLIGHT, findRanges, MATCH_HIGHLIGHT, paintMatches } from './find'
+import { collectRuns, CURRENT_HIGHLIGHT, findRanges, MATCH_HIGHLIGHT, paintMatches, searchRuns } from './find'
 
 afterEach(() => {
   document.body.innerHTML = ''
@@ -27,6 +27,27 @@ describe('findRanges', () => {
     // "end" + "ATP" in the next paragraph must not join into "dATP".
     expect(findRanges(root, 'dATP')).toEqual([])
     expect(texts(findRanges(root, 'ATP', true))).toEqual(['ATP', 'ATP', 'ATP'])
+    // An upper-case query still matches lower case unless Match case is on.
+    expect(texts(findRanges(root, 'ATP'))).toEqual(['ATP', 'atp', 'ATP', 'ATP'])
+  })
+
+  it('matches whitespace as the page renders it: soft breaks and space runs are one space, except in pre', () => {
+    const root = page('<p>light\n  dependent <i>  reactions</i></p><pre>two  spaces</pre>')
+    expect(texts(findRanges(root, 'light dependent reactions'))).toEqual(['light\n  dependent   reactions'])
+    // The query's own space runs collapse too.
+    expect(texts(findRanges(root, 'dependent  reactions'))).toEqual(['dependent   reactions'])
+    expect(texts(findRanges(root, 'two  spaces'))).toEqual([])
+    expect(texts(findRanges(root, 'two spaces'))).toEqual([])
+    expect(findRanges(root, '   ')).toEqual([])
+  })
+
+  it('searches walked runs again without walking the page', () => {
+    const root = page('<p>one cell</p>')
+    const runs = collectRuns(root)
+    root.querySelector('p')!.textContent = 'two cells'
+    // The runs still hold the old text node, which is no longer in the page: the caller drops them on change.
+    expect(texts(searchRuns(runs, 'one'))).toEqual(['one'])
+    expect(texts(searchRuns(collectRuns(root), 'cells'))).toEqual(['cells'])
   })
 
   it('leaves out the writing line, decoration, controls and a folded callout body', () => {
@@ -51,16 +72,23 @@ describe('findRanges', () => {
   })
 })
 
+/** Chromium's Highlight: ranges come as arguments, so too many overflow, as `fn(...array)` does. */
+class FakeHighlight {
+  static MAX_ARGUMENTS = 50_000
+  ranges: Range[]
+  priority = 0
+  constructor(...ranges: Range[]) {
+    if (ranges.length > FakeHighlight.MAX_ARGUMENTS) throw new RangeError('Maximum call stack size exceeded')
+    this.ranges = ranges
+  }
+  add(range: Range) {
+    this.ranges.push(range)
+  }
+}
+
 describe('paintMatches', () => {
   it('registers all matches and the current one on top, and clears both', () => {
     const registry = new Map<string, { ranges: Range[]; priority: number }>()
-    class FakeHighlight {
-      ranges: Range[]
-      priority = 0
-      constructor(...ranges: Range[]) {
-        this.ranges = ranges
-      }
-    }
     vi.stubGlobal('Highlight', FakeHighlight)
     vi.stubGlobal('CSS', { highlights: registry })
     const ranges = findRanges(page('<p>a b a</p>'), 'a')
@@ -72,5 +100,16 @@ describe('paintMatches', () => {
 
     paintMatches([], 0)
     expect(registry.size).toBe(0)
+  })
+
+  it('paints far more matches than a call can take as arguments', () => {
+    const registry = new Map<string, { ranges: Range[] }>()
+    vi.stubGlobal('Highlight', FakeHighlight)
+    vi.stubGlobal('CSS', { highlights: registry })
+    const range = document.createRange()
+    const ranges = Array.from({ length: 100_000 }, () => range)
+
+    expect(() => paintMatches(ranges, 99_999)).not.toThrow()
+    expect(registry.get(MATCH_HIGHLIGHT)?.ranges).toHaveLength(100_000)
   })
 })

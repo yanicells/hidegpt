@@ -4,6 +4,9 @@
  * never changes the DOM: memoised rows stay memoised and nothing lays out again.
  * Rows skipped by `content-visibility: auto` keep their text nodes, so they are
  * searched like any other and painted when they scroll into view.
+ *
+ * `collectRuns` walks the page once; its result can be searched for every
+ * keystroke until the page changes (FindCard drops it on any mutation).
  */
 
 /** Elements that end a run of text: a match never spans two of them, as in Docs. */
@@ -11,6 +14,16 @@ const PARAGRAPH = 'p, li, h1, h2, h3, h4, h5, h6, pre, td, th, blockquote, dt, d
 
 /** Not page text: the writing line, controls, anything drawn only for looks, and a folded callout's body. */
 const SKIP = '.composer-wrap, [aria-hidden="true"], [hidden], button, details:not([open]) > :not(summary)'
+
+/** Whitespace the page collapses to one space when it renders (outside `pre`): space, \t, \n, \f, \r. */
+const isSpace = (code: number) => code === 32 || (code >= 9 && code <= 13 && code !== 11)
+
+/**
+ * One paragraph's text as it renders: whitespace runs outside `pre` are one
+ * space, as the page shows them. `map[i]` is the offset in the raw text of
+ * `text[i]`, and `starts[n]` the raw offset where `nodes[n]` begins.
+ */
+export type Run = { nodes: Text[]; starts: number[]; text: string; map: number[]; folded?: string }
 
 /**
  * Lower-cases `text` one character at a time, keeping any character whose
@@ -26,12 +39,45 @@ function fold(text: string): string {
   return out
 }
 
-type Run = { nodes: Text[]; starts: number[]; text: string }
+/** Collapses each whitespace run in `text` to one space, the way the page renders it. */
+function collapse(text: string): string {
+  return text.replace(/[ \t\n\r\f]+/g, ' ')
+}
 
-/** The page's text nodes under `root`, grouped into runs by paragraph. */
-function textRuns(root: Element): Run[] {
+/** Builds a run's rendered text and offset map from its nodes, one `pre` flag per node. */
+function finish(nodes: Text[], pre: boolean[]): Run {
+  const starts: number[] = []
+  let raw = 0
+  let text = ''
+  const map: number[] = []
+  let spaced = false
+  for (const [index, node] of nodes.entries()) {
+    starts.push(raw)
+    const data = node.data
+    for (let at = 0; at < data.length; at++) {
+      const char = data[at]!
+      if (!pre[index] && isSpace(data.charCodeAt(at))) {
+        if (!spaced) {
+          text += ' '
+          map.push(raw + at)
+        }
+        spaced = true
+        continue
+      }
+      spaced = false
+      text += char
+      map.push(raw + at)
+    }
+    raw += data.length
+  }
+  return { nodes, starts, text, map }
+}
+
+/** The page's text under `root`, one run per paragraph. */
+export function collectRuns(root: Element): Run[] {
   const runs: Run[] = []
-  let current: Run | null = null
+  let nodes: Text[] = []
+  let pre: boolean[] = []
   let owner: Element | null = null
   const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
     acceptNode: (node) =>
@@ -40,40 +86,47 @@ function textRuns(root: Element): Run[] {
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     const text = node as Text
     const paragraph = text.parentElement?.closest(PARAGRAPH) ?? root
-    if (!current || paragraph !== owner) {
-      current = { nodes: [], starts: [], text: '' }
-      runs.push(current)
-      owner = paragraph
+    if (paragraph !== owner && nodes.length > 0) {
+      runs.push(finish(nodes, pre))
+      nodes = []
+      pre = []
     }
-    current.nodes.push(text)
-    current.starts.push(current.text.length)
-    current.text += text.data
+    owner = paragraph
+    nodes.push(text)
+    pre.push(Boolean(text.parentElement?.closest('pre')))
   }
+  if (nodes.length > 0) runs.push(finish(nodes, pre))
   return runs
 }
 
-/** The text node and offset at `index` in `run`; an end index stays in the node it ends. */
+/** The text node and offset at raw offset `index` in `run`; an end offset stays in the node it ends. */
 function locate(run: Run, index: number, end: boolean): [Text, number] {
   let at = 0
   while (at + 1 < run.nodes.length && (end ? run.starts[at + 1]! < index : run.starts[at + 1]! <= index)) at++
   return [run.nodes[at]!, index - run.starts[at]!]
 }
 
-/** Every match of `query` under `root`, in document order. Case-insensitive unless `matchCase`. */
-export function findRanges(root: Element, query: string, matchCase = false): Range[] {
-  if (!query) return []
-  const needle = matchCase ? query : fold(query)
+/** Every match of `query` in `runs`, in document order. Case-insensitive unless `matchCase`. */
+export function searchRuns(runs: readonly Run[], query: string, matchCase = false): Range[] {
+  const wanted = collapse(query)
+  if (!wanted.trim()) return []
+  const needle = matchCase ? wanted : fold(wanted)
   const ranges: Range[] = []
-  for (const run of textRuns(root)) {
-    const haystack = matchCase ? run.text : fold(run.text)
+  for (const run of runs) {
+    const haystack = matchCase ? run.text : (run.folded ??= fold(run.text))
     for (let index = haystack.indexOf(needle); index !== -1; index = haystack.indexOf(needle, index + needle.length)) {
-      const range = root.ownerDocument.createRange()
-      range.setStart(...locate(run, index, false))
-      range.setEnd(...locate(run, index + needle.length, true))
+      const range = run.nodes[0]!.ownerDocument.createRange()
+      range.setStart(...locate(run, run.map[index]!, false))
+      range.setEnd(...locate(run, run.map[index + needle.length - 1]! + 1, true))
       ranges.push(range)
     }
   }
   return ranges
+}
+
+/** Every match of `query` under `root`, in document order. Case-insensitive unless `matchCase`. */
+export function findRanges(root: Element, query: string, matchCase = false): Range[] {
+  return searchRuns(collectRuns(root), query, matchCase)
 }
 
 /** Highlight names, styled in find.css as `::highlight(...)`. */
@@ -89,7 +142,10 @@ export function paintMatches(ranges: readonly Range[], current: number): void {
     CSS.highlights.delete(CURRENT_HIGHLIGHT)
     return
   }
-  CSS.highlights.set(MATCH_HIGHLIGHT, new Highlight(...ranges))
+  // Added one at a time: spreading tens of thousands of ranges as arguments overflows the stack.
+  const all = new Highlight()
+  for (const range of ranges) all.add(range)
+  CSS.highlights.set(MATCH_HIGHLIGHT, all)
   const active = ranges[current]
   if (!active) {
     CSS.highlights.delete(CURRENT_HIGHLIGHT)
