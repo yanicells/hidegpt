@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 
 import { describe, expect, it } from 'vitest'
 
-import { checkBudgets, updateBudgets } from './budgets.mjs'
+import { checkBudgets, checkReport, updateBudgets } from './budgets.mjs'
 import { tier } from './report.mjs'
 
 const options = { docs: 500, turns: 300, throttle: 1 }
@@ -110,7 +110,9 @@ describe('updateBudgets', () => {
     const build = result({}, { 'static.renderer_entry_js_kb': 520 })
     const next = updateBudgets([build], budgets({ 'static.renderer_entry_js_kb': { min: 0, max: 0, cap: 500 } }))
     expect(next.metrics['static.renderer_entry_js_kb']).toEqual({ low: 520, high: 520, min: 468, max: 500, cap: 500 })
-    expect(statusOf(checkBudgets(build, next))).toEqual({ 'static.renderer_entry_js_kb': 'over' })
+    const checked = checkBudgets(build, next)
+    expect(statusOf(checked)).toEqual({ 'static.renderer_entry_js_kb': 'over cap' })
+    expect(checkReport(checked, next)).toMatch(/OVER ITS CAP of 500 by 20 .*\n[\s\S]*raise `cap` in budgets.json/)
     const small = updateBudgets(
       [result({}, { 'static.renderer_entry_js_kb': 400 })],
       budgets({ 'static.renderer_entry_js_kb': { min: 0, max: 0, cap: 500 } }),

@@ -48,8 +48,9 @@ function boundsFor(low, high, { headroom = HEADROOM, slack: own, cap = Infinity 
 
 /**
  * Checks `result` against `budgets`. Every budgeted metric must be a count, measured, and
- * within its bounds: over `max` is a regression, under `min` a stale budget, and a metric
- * the run did not produce fails too, so a renamed phase cannot pass silently. `only`
+ * within its bounds: over `max` is a regression (`over cap` when the max is a hand-set size
+ * target), under `min` a stale budget, and a metric the run did not produce fails too, so a
+ * renamed phase cannot pass silently. `only`
  * limits the check to some metrics (the bundle sizes, which need no app).
  */
 export function checkBudgets(result, budgets, { only = () => true } = {}) {
@@ -60,7 +61,7 @@ export function checkBudgets(result, budgets, { only = () => true } = {}) {
   const differ = staticOnly ? [] : SESSION_OPTIONS.filter((key) => result.options?.[key] !== budgets.options?.[key])
   const rows = Object.entries(budgets.metrics)
     .filter(([name]) => only(name))
-    .map(([name, { min, max }]) => {
+    .map(([name, { min, max, cap }]) => {
       const value = values[name]
       const status =
         tier(name) !== 'count'
@@ -68,11 +69,13 @@ export function checkBudgets(result, budgets, { only = () => true } = {}) {
           : value === undefined
             ? 'missing'
             : value > max
-              ? 'over'
+              ? max === cap
+                ? 'over cap'
+                : 'over'
               : value < min
                 ? 'stale'
                 : 'ok'
-      return { name, min, max, value: value === undefined ? null : round(value), status }
+      return { name, min, max, cap, value: value === undefined ? null : round(value), status }
     })
   return { rows, differ, passed: differ.length === 0 && rows.every((row) => row.status === 'ok') }
 }
@@ -110,6 +113,7 @@ const pad = (text, width) => String(text).padEnd(width)
 const padStart = (text, width) => String(text).padStart(width)
 const NOTES = {
   over: (row) => `OVER by ${round(row.value - row.max)}`,
+  'over cap': (row) => `OVER ITS CAP of ${row.cap} by ${round(row.value - row.cap)} (a target set by hand)`,
   stale: (row) => `STALE: ${round(row.min - row.value)} under its min; the budget is too loose`,
   missing: () => 'MISSING from the run',
   'not a count': () => 'NOT A COUNT: only counts can be budgeted',
@@ -132,6 +136,13 @@ export function checkReport({ rows, differ, passed }, budgets) {
     lines.push('', `The budgets hold for the default session (${sides}); run the check without changing them.`)
   }
   const stale = rows.some((row) => row.status === 'stale')
+  const capped = rows.filter((row) => row.status === 'over cap').map((row) => row.name)
+  if (capped.length) {
+    lines.push(
+      '',
+      `${capped.join(', ')} is over its cap, a size target that --update keeps. Cut the bundle (load more lazily), or raise \`cap\` in budgets.json and say why in the PR.`,
+    )
+  }
   lines.push(
     '',
     passed
