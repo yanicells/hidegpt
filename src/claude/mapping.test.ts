@@ -337,6 +337,10 @@ describe('document titles', () => {
     expect(toDoc(info({ customTitle: 'Bio essay' })).name).toBe('Bio essay')
   })
 
+  it('lists a session started in the terminal by its first prompt’s first line', () => {
+    expect(toDoc(info({ firstPrompt: `${prompt}\n\nUse these sources:\n- a` })).preview).toBe(prompt)
+  })
+
   it('never names a document after a later prompt, which the SDK reports as its summary', () => {
     const later = info({ summary: 'Now make it shorter and add sources' })
     expect(sessionTitle(later)).toBe('Untitled document')

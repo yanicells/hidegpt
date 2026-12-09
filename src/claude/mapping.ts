@@ -25,6 +25,7 @@ import type {
   TurnStatus,
   UserItem,
 } from '../provider/events'
+import { UNTITLED_DOCUMENT } from '../main/session/present'
 import { failureOf } from '../provider/failure'
 import type { DocSummary, ModelOption, Skill } from '../shared/model'
 
@@ -117,18 +118,21 @@ const INJECTED = /^(Base directory for this skill:|<system-reminder>|<local-comm
  */
 export const sessionName = (info: SDKSessionInfo): string | null => info.customTitle || null
 
+/** A prompt's first line: a session started in the terminal can open with a long, pasted prompt. */
+const firstLine = (text: string | undefined) => text?.trim().split('\n')[0]?.trim() ?? ''
+
 export function toDoc(info: SDKSessionInfo): DocSummary {
   return {
     id: info.sessionId,
     name: sessionName(info),
-    preview: info.firstPrompt || info.summary || 'Untitled document',
+    preview: firstLine(info.firstPrompt) || firstLine(info.summary) || UNTITLED_DOCUMENT,
     updatedAt: Math.floor(info.lastModified / 1000),
     cwd: info.cwd ?? '',
     projectId: null,
   }
 }
 
-export const sessionTitle = (info: SDKSessionInfo | undefined) => (info && sessionName(info)) || 'Untitled document'
+export const sessionTitle = (info: SDKSessionInfo | undefined) => (info && sessionName(info)) || UNTITLED_DOCUMENT
 
 export function toModels(models: ReadonlyArray<ModelInfo>): ModelOption[] {
   return models.map((model) => {
