@@ -11,7 +11,6 @@ import * as Stream from 'effect/Stream'
 
 import * as CodexAdapter from '../../codex/CodexAdapter'
 import { makeFakeCodex } from '../../codex/FakeCodex'
-import { fromLegacy } from '../../provider/legacyEvents'
 import type { Block, Snapshot } from '../../shared/model'
 import { layer } from '../logging/ProviderEventLog'
 import { layerAdapters } from '../ProviderRegistry'
@@ -48,7 +47,7 @@ describe('replaying the activity log', () => {
       yield* Effect.gen(function* () {
         const peer = makeFakeCodex({ reply: null })
         const manager = yield* Manager.make({ defaultCwd: () => '/tmp/docs', openExternal: () => Effect.void }).pipe(
-          Effect.provide(layerAdapters({ codex: fromLegacy(CodexAdapter.make(peer.connect)) })),
+          Effect.provide(layerAdapters({ codex: CodexAdapter.make(peer.connect) })),
         )
         yield* manager.start('codex')
         yield* manager.dispatch({ op: 'openThread', threadId: 'thr_1' })

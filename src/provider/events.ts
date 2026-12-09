@@ -55,6 +55,8 @@ export const ToolKind = Schema.Literals([
   'subagent',
   'compaction',
   'review',
+  /** An image the provider looked at or made; `subject` is its path. */
+  'image',
   'other',
 ])
 export type ToolKind = typeof ToolKind.Type
@@ -63,8 +65,9 @@ export const ToolStatus = Schema.Literals(['running', 'completed', 'failed'])
 export type ToolStatus = typeof ToolStatus.Type
 
 /**
- * `form`: the provider asks for structured input, including a plan to approve before it acts
- * (Claude's `ExitPlanMode`), so no plan approval needs a kind of its own.
+ * `form`: the provider asks for structured input. `plan`: a plan to approve before it acts
+ * (Claude's `ExitPlanMode`); its card asks Docs' own question, never the plan's title.
+ * `tool_access`: a step or a connected app asks to go on; `subject` names the app when known.
  */
 export const RequestKind = Schema.Literals([
   'command',
@@ -73,6 +76,7 @@ export const RequestKind = Schema.Literals([
   'tool_access',
   'user_input',
   'form',
+  'plan',
 ])
 export type RequestKind = typeof RequestKind.Type
 
@@ -120,6 +124,8 @@ export const ToolItem = Schema.Struct({
   status: ToolStatus,
   /** The thing itself: the command, the path, the query, the server name. Data, not a sentence. */
   subject: Schema.NullOr(Schema.String),
+  /** A connected app's tool, by its raw name within the app (`subject` is the app). Data. */
+  name: Schema.optionalKey(Schema.String),
   /** What it printed; streamed output grows this. */
   output: Schema.String,
   legacy: Legacy,

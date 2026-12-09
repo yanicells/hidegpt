@@ -17,7 +17,6 @@ import {
   type PassthroughSource,
   type Received,
 } from '../provider/contract.testkit'
-import { fromLegacy } from '../provider/legacyEvents'
 import type { AdapterEvent } from '../provider/ProviderAdapter'
 import * as CodexAdapter from './CodexAdapter'
 import { agentItem, makeFakeCodex, rpcFailure } from './FakeCodex'
@@ -86,7 +85,7 @@ const driver: ContractDriver = {
           yield* Deferred.await(held.release)
         }),
     })
-    const session = yield* fromLegacy(CodexAdapter.make(peer.connect)).openSession
+    const session = yield* CodexAdapter.make(peer.connect).openSession
     const opened = yield* session.openThread(THREAD)
 
     const turn = () => ({ threadId: THREAD, turnId: native ?? '' })
@@ -214,7 +213,7 @@ const driver: ContractDriver = {
             // `spawnAgent` is an enum, so it cannot carry the marker.
             return {
               hidden: ['spawnAgent', BANNED_SERVER, BANNED_TOOL, ...Object.values(BANNED_NAMES)],
-              kept: ['files · lookup'],
+              kept: ['Files · Lookup'],
             }
           case 'requests':
             yield* askCommand({ command: 'ls', reason: `${marker} reason` })
@@ -230,7 +229,7 @@ const driver: ContractDriver = {
                 } as never)
                 .pipe(Effect.forkIn(scope))
             }
-            return { hidden: [BANNED_SERVER], kept: ['Allow files?'] }
+            return { hidden: [BANNED_SERVER], kept: ['Continue with Files?'] }
           case 'notices':
             yield* peer.notify('warning', { message: `${marker} warning` } as never)
             yield* peer.notify('configWarning', {
@@ -336,29 +335,8 @@ const driver: ContractDriver = {
   }),
 }
 
-/** What the legacy-wrapped adapter fails today. ARCH-4a deletes each entry as it fixes it. */
-const GAPS = {
-  respond_after_expiry: {
-    why: 'A request still open when its turn ends shows as skipped, but the adapter keeps it answerable, so a late reply still reaches Codex.',
-    fails: "a reply to an expired request is refused: expected 'taken'",
-  },
-  passthrough_requests: {
-    why: 'Each connector\'s elicitation message is the card\'s body (`docsSafe` passes provider text with no banned word). Its name in the title ("Allow files?") is gated: a stealthy one stays, a banned one reads "Connected app".',
-    leaks: ['approval.body: ZZPROV asks for details', 'approval.body: ZZPROV pick a folder'],
-  },
-  passthrough_notices: {
-    why: 'Warning, config warning and guardian warning text go on the banner. Owner: ARCH-4a.',
-    leaks: ['banner: ZZPROV config warning', 'banner: ZZPROV guardian warning', 'banner: ZZPROV warning'],
-  },
-  passthrough_command: {
-    why: 'When the start times out, legacyEvents.send only abandons the turn; Codex accepts it late, the tracker adopts it under a fresh id, and it runs while the page shows the failure and has taken the message back, so a retry runs the work twice. T3 Code interrupts it as soon as the run is abandoned (RunExecutionService\'s interruptTurn). A fix must also drop the native turn\'s later frames: the fake answers the interrupt with `turn/completed` and then still streams "Done.", which must stay off the page. Owner: turn tracker / legacyEvents.send (ARCH wave 3).',
-    fails: 'a turn accepted after its send failed is stopped',
-  },
-  title_stealth: {
-    why: 'A provider title with a banned word ("Claude Code session") reaches the page and window title. Owner: STL-1 (#59).',
-    fails: 'no title names a vendor or model',
-  },
-} satisfies KnownGaps
+/** Codex meets the whole contract. */
+const GAPS = {} satisfies KnownGaps
 
 contractSuite('Codex', driver, GAPS)
 
@@ -389,16 +367,30 @@ it.effect('a known leak never hides a broken stream', () =>
   Effect.gen(function* () {
     const exit = yield* Effect.exit(runScenario(doubled, 'passthrough_requests'))
     expect(failureMessage(exit)).toContain('ended twice')
-    const guarded = yield* Effect.exit(expectGap(GAPS.passthrough_requests)(exit))
+    const guarded = yield* Effect.exit(expectGap(LEAKY_GAP)(exit))
     expect(Exit.isFailure(guarded), 'the gap rejects the broken stream').toBe(true)
   }),
 )
 
-/** The driver, with a kept name that never shows: every `passthrough` body fails its own check. */
+/** The leak the `unkept` driver plants: its command card's body carries the marker. */
+const LEAKY_GAP = { why: 'a planted leak', leaks: ['approval.body: ZZPROV planted'] }
+
+/**
+ * The driver, with a kept name that never shows (every `passthrough` body fails its own check)
+ * and a command card whose body carries the marker (so the page leaks).
+ */
 const unkept: ContractDriver = {
   ...driver,
   open: Effect.map(driver.open, (opened) => ({
     ...opened,
+    session: {
+      ...opened.session,
+      events: Stream.map(opened.session.events, (event): AdapterEvent =>
+        event.type === 'item.upserted' && event.item.kind === 'request' && event.item.request === 'command'
+          ? { ...event, item: { ...event.item, subject: 'ZZPROV planted' } }
+          : event,
+      ),
+    },
     script: {
       ...opened.script,
       passthrough: (source, marker) =>
@@ -419,7 +411,7 @@ it.effect('a failed scenario still reports what the page leaked', () =>
     expect(verdict).toBeInstanceOf(ScenarioFailed)
     const { broke, leaks } = (verdict as ScenarioFailed).verdict
     expect(broke).toContain('stays on the approval: never shown')
-    expect(leaks).toEqual(GAPS.passthrough_requests.leaks)
+    expect(leaks).toEqual(LEAKY_GAP.leaks)
     const failsOnly = { why: 'only the failed check', fails: 'never shown' }
     const guarded = yield* Effect.exit(expectGap(failsOnly)(exit))
     expect(Exit.isFailure(guarded), 'a gap that lists no leaks rejects them').toBe(true)

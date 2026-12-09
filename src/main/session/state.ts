@@ -5,7 +5,7 @@ import type { FailureReport } from '../../provider/DefectReport'
 import type { Item, ThreadEvent, TurnId } from '../../provider/events'
 import { EMPTY_CATALOG, type Catalog, type OpenedThread, type TurnSettings } from '../../provider/ProviderAdapter'
 import { appendDelta, clearRetrying, expireRequests, isOpenRequest, openRequests, upsertItem } from './items'
-import { presentFailure, presentItems } from './present'
+import { presentFailure, presentItems, presentTitle } from './present'
 
 /**
  * The session manager's state as plain immutable data, plus the pure
@@ -160,7 +160,7 @@ export function toSnapshot(state: State): Snapshot {
     mcpServers: lib.catalog.tools,
     skills: lib.skills,
     route: lib.route,
-    title: runtime?.title ?? 'Docs',
+    title: runtime ? presentTitle(runtime.title) : 'Docs',
     blocks: runtime ? presentItems(runtime.items) : NO_BLOCKS,
     streaming: Boolean(runtime?.turn),
     stopping: runtime?.turn?.phase === 'stopping',

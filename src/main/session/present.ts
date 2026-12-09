@@ -14,7 +14,7 @@ import type { ExpectedError, Rejection } from '../../provider/errors'
 import { displayServerName } from '../../shared/labels'
 import type { ApprovalBlock, Block, SuggestionKind } from '../../shared/model'
 import { splitReport, withReport } from '../../shared/report'
-import { isStealthy } from '../../shared/stealth'
+import { isStealthy, neutralizeName, stripVendorWords } from '../../shared/stealth'
 
 /**
  * The one place main turns data into words on the page. Adapters report what
@@ -51,6 +51,7 @@ const TOOL_TITLES: Record<ToolKind, Record<ToolStatus, string>> = {
     failed: 'Couldn’t summarize earlier content',
   },
   review: { running: 'Reviewing', completed: 'Reviewed', failed: 'The review didn’t finish' },
+  image: { running: 'Making an image', completed: 'Image', failed: 'Couldn’t make an image' },
   other: { running: 'Doing a step', completed: 'Did a step', failed: 'A step didn’t finish' },
 }
 
@@ -62,6 +63,7 @@ const REQUESTS: Record<RequestKind, { readonly suggestion: SuggestionKind; reado
   tool_access: { suggestion: 'add', title: 'Allow this step?' },
   user_input: { suggestion: 'question', title: 'Needs your reply' },
   form: { suggestion: 'add', title: 'Fill in these details?' },
+  plan: { suggestion: 'add', title: 'Review the plan?' },
 }
 
 /** What a card asks before a tool of this kind runs (a tool permission, by its kind). */
@@ -76,6 +78,7 @@ const TOOL_REQUESTS: Record<ToolKind, string> = {
   subagent: 'Allow this step?',
   compaction: 'Allow this step?',
   review: 'Allow this step?',
+  image: 'Allow this step?',
   other: 'Allow this step?',
 }
 
@@ -179,6 +182,56 @@ export const connectedAppTitle = (app: string, tool: string): string =>
 export const toolRequestTitle = (kind: ToolKind, app = ''): string =>
   kind === 'mcp_tool' && app ? `Use ${displayServerName(app)}?` : TOOL_REQUESTS[kind]
 
+/**
+ * A typed request's card title. A connected app asking to go on is named when
+ * its neutral name is known ("Continue with Notion?").
+ */
+function requestTitle(item: RequestItem): string {
+  if (item.request === 'tool_access' && item.subject) return `Continue with ${displayServerName(item.subject)}?`
+  return REQUESTS[item.request].title
+}
+
+/**
+ * A typed request's card body, by kind. The provider's own reason (`detail`)
+ * never shows: a command shows itself, a question its questions, and the rest
+ * a fixed Docs sentence.
+ */
+function requestBody(item: RequestItem): string {
+  switch (item.request) {
+    case 'file_change':
+      return 'Accept to apply these changes to your files.'
+    case 'permissions':
+      return item.subject ? `Accept to allow access to ${item.subject}.` : 'Accept to allow more access.'
+    case 'user_input':
+      return item.questions.map((question) => question.question).join('\n')
+    // The app is in the title, by its neutral name; its raw name never shows.
+    case 'tool_access':
+      return ''
+    case 'command':
+    case 'form':
+    case 'plan':
+      return item.subject ?? ''
+  }
+}
+
+/**
+ * A typed tool row's title. A connected app's call reads "{app} · {tool}" with both
+ * names neutral; a failed one reads like any failed step, with no names.
+ */
+function toolRowTitle(item: ToolItem): string {
+  if (item.tool === 'mcp_tool' && item.subject) {
+    const title = connectedAppTitle(item.subject, item.name ? neutralizeName(item.name, '') : '')
+    return item.status === 'failed' ? `${title} didn’t respond` : title
+  }
+  return TOOL_TITLES[item.tool][item.status]
+}
+
+/** A typed tool row's body: the subject, then what it printed. A connected app's subject is its title. */
+function toolBody(item: ToolItem): string {
+  const subject = item.tool === 'mcp_tool' ? null : item.subject
+  return subject && item.output ? `${subject}\n${item.output}` : (subject ?? item.output)
+}
+
 /** A legacy adapter's own title, unless it would name a model or vendor on the page. */
 const titleOf = (item: ToolItem | RequestItem, typed: string): string =>
   item.legacy && isStealthy(item.legacy.title) ? item.legacy.title : typed
@@ -199,9 +252,9 @@ function present(item: Item): Block {
       return {
         kind: 'callout',
         id: item.id,
-        title: titleOf(item, TOOL_TITLES[item.tool][item.status]),
+        title: titleOf(item, toolRowTitle(item)),
         // The subject first, then what it printed, so streamed output only ever grows the end.
-        body: item.subject && item.output ? `${item.subject}\n${item.output}` : (item.subject ?? item.output),
+        body: toolBody(item),
       }
     case 'request': {
       const { suggestion, title } = REQUESTS[item.request]
@@ -209,12 +262,14 @@ function present(item: Item): Block {
         kind: 'approval',
         id: item.id,
         suggestion,
-        title: titleOf(item, title),
-        body: item.subject ?? item.detail,
+        title: titleOf(item, item.legacy ? title : requestTitle(item)),
+        // A legacy adapter's body is its own sentence; a typed request's is Docs' (`requestBody`).
+        body: item.legacy ? (item.subject ?? item.detail) : requestBody(item),
         fields: item.fields,
         questions: item.questions,
         resolved: RESOLVED[item.status],
         pending: item.status === 'sending',
+        ...(item.request === 'plan' ? { plan: true } : {}),
       }
     }
     case 'notice':
@@ -287,3 +342,54 @@ function failureSentence(failure: Failure): string {
   }
   return FAILURES[failure.class]
 }
+
+// ---- wording adapters fill in ------------------------------------------------------
+// Adapters report data; where a provider gives no usable name, or Docs refuses a
+// command itself, the sentence still comes from here.
+
+/** A document with no name of its own (D5). */
+export const UNTITLED_DOCUMENT = 'Untitled document'
+
+let lastTitle: { readonly title: string; readonly shown: string } | null = null
+
+/**
+ * The document's title as the page and window show it: the provider's name for it
+ * (it summarises the person's own content, D5) without the pieces that name a vendor,
+ * or "Untitled document" when nothing is left.
+ */
+export function presentTitle(title: string): string {
+  if (lastTitle?.title !== title) {
+    lastTitle = { title, shown: stripVendorWords(title.trim(), UNTITLED_DOCUMENT) || UNTITLED_DOCUMENT }
+  }
+  return lastTitle.shown
+}
+
+/** What a reply the provider withheld (moderated) shows instead of its text. */
+export const HIDDEN_REPLY = 'This reply is not available.'
+
+/** A choice the provider named in words the page cannot show: "Option 2". */
+export const optionLabel = (index: number): string => `Option ${index + 1}`
+
+/** A question the provider worded in words the page cannot show: "Question 1". */
+export const questionLabel = (index: number): string => `Question ${index + 1}`
+
+/** A form field the provider named in words the page cannot show. */
+export const FIELD_LABEL = 'Answer'
+
+/** How the account menu names an account the provider gives no name for. */
+export const ACCOUNT_LABELS = { signedIn: 'Signed in', apiKey: 'API key', other: 'Account' } as const
+
+/**
+ * Why Docs turned down a command itself, as the banner says it. `open_elsewhere`
+ * is STL-2's "Open elsewhere" row.
+ */
+const REFUSALS = {
+  /** The provider refused, in words Docs does not show. */
+  failed: 'Docs couldn’t do that. Try again.',
+  open_elsewhere: 'This document is open in another window. Close it there, then open it here.',
+  request_closed: 'This suggestion is no longer waiting for an answer.',
+  sign_in_unsupported: 'This sign-in method isn’t available here.',
+} as const
+export type Refusal = keyof typeof REFUSALS
+
+export const presentRefusal = (refusal: Refusal): string => REFUSALS[refusal]
