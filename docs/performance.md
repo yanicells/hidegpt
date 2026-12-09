@@ -74,6 +74,7 @@ commits per scroll, not a small one.
 | `mem_home.dom_nodes`                               | elements on Home with 500 documents                                         |
 | `session.ipc_kb`                                   | every byte sent to the window over the session                              |
 | `static.main_js_kb`, `static.renderer_entry_js_kb` | main's bundle and the renderer code loaded before first paint               |
+| `static.renderer_css_kb`                           | all the renderer's CSS (a ratchet: its max only goes down)                  |
 
 `stream300.renders_per_commit_p50` is the gate for renders per streamed frame. The median
 commit ignores the few heavy ones that make `stream300.renders` move, and read 7 in every
@@ -95,8 +96,16 @@ gate; a streaming phase's count moved by half between runs and is not traced.
 ### Overrides
 
 A metric in `budgets.json` can set its own `headroom` (instead of 10%), `slack` (instead
-of 2) and `cap`, an absolute max that the 10% rule never goes above. `--update` keeps all
-three.
+of 2), `cap`, an absolute max that the 10% rule never goes above, and `ratchet`, which
+keeps `--update` from ever raising its max. `--update` keeps all four.
+
+A ratchet is for a size that may grow a little but should never be re-baselined upward
+without a decision. `static.renderer_css_kb` is one: all the renderer's CSS, uncompressed,
+in KiB. Its max is 10% over what it measured (73.1 KB, so 80.5); when the CSS shrinks far
+enough to go stale, `--update` lowers the max, and when it grows, `--update` keeps the old
+max. Only a hand edit of `max` in `budgets.json` raises it. (The B2 review dropped a fixed
+67 KB target for total CSS, since UI work keeps adding real CSS; B2 is judged on its
+`@font-face` CSS, at most 14 KB, instead.)
 
 A cap is for a size a change brought down to a target, where 10% would let the gain erode.
 A metric over its cap reads `OVER ITS CAP of 500 by 1.1 (a target set by hand)` in the

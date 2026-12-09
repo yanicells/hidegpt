@@ -103,6 +103,13 @@
       "min": 2117.6,
       "max": 2588.3
     },
+    "static.renderer_css_kb": {
+      "low": 73.1,
+      "high": 73.1,
+      "min": 65.8,
+      "max": 80.5,
+      "ratchet": true
+    },
     "static.renderer_entry_js_kb": {
       "low": 569.9,
       "high": 569.9,
