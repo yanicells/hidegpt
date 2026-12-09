@@ -50,14 +50,15 @@ from the run, or not a count.
 
 Only counts are budgeted. Times (`*_ms`) and instructions retired (`*_ginstr`) move with
 load, and a budget on them would fail at random. Most counts come out exactly the same on
-a busy machine. A few move between runs of one build: `stream300.renders` read 65,963,
-69,004 and 69,347 in three runs, because a few heavy commits (the library resent after a
-turn) land in the phase or not; `open.commits` reads 12 to 14, the box reads move a few
-percent, and `scroll300.commits` reads about 130 to 150 or about 200 to 213 (149, 213 and 213 in the last three runs),
-depending on how many scroll events land in one frame. The range and the 10% cover that.
-`scroll300.commits` sets its own headroom of 25%, as 10% over the upper mode left a run of
-it too little room, so it is a loose backstop: it catches a change that doubles the
-commits per scroll, not a small one.
+a busy machine. A few move between runs of one build, and two of them are bimodal.
+`stream300.renders` read from 55,248 to 75,096 in seven runs, because a few heavy commits
+(the library resent after a turn) land in the phase or not. `scroll300.commits` reads
+about 115 to 150 or about 200 to 213, depending on how many scroll events land in one
+frame. Three runs can miss a mode, so both set their own headroom (15% and 25%) and their
+budgets were taken from four runs that include both extremes. They are loose backstops: they
+catch a change that adds a large share of renders or doubles the commits per scroll, not a
+small one; `renders_per_commit_p50` is the exact gate for streaming. `open.commits` reads
+12 to 14 and the box reads move a few percent, which the range and the 10% cover.
 
 | Metric                                             | What it guards                                                              |
 | -------------------------------------------------- | --------------------------------------------------------------------------- |
@@ -102,11 +103,10 @@ of 2), `cap`, an absolute max that the 10% rule never goes above, `ratchet`, whi
 keeps all five.
 
 A metric `waiting` on a PR is checked and shown, but does not fail the check: its row
-reads `waiting on #88: OVER ITS CAP of 500 by 74.2`, and the check names the PR. Once that
-PR merges, remove `waiting` and run `pnpm bench:check --update`; from then on the budget
-fails like any other. One budget waits today: `static.renderer_entry_js_kb`, cap 500 KB,
-on B3 (#88); it reads 574.2 KB on base d5269ee. `static.renderer_woff_files` (cap 0) waited
-on B2 (#91) until it merged, and is live now.
+reads, for example, `waiting on #88: OVER ITS CAP of 500 by 74.2`, and the check names the
+PR. Once that PR merges, remove `waiting` and run `pnpm bench:check --update`; from then on
+the budget fails like any other. No budget waits today: the entry cap waited on B3 (#88)
+and `static.renderer_woff_files` (cap 0) on B2 (#91), and both are live since those merged.
 
 `static.renderer_woff_files` counts the `.woff` files in `out/renderer`. Electron loads
 woff2, so a `.woff` is dead weight; B2 removed all 36, and nothing else would notice
@@ -124,19 +124,19 @@ A cap is for a size a change brought down to a target, where 10% would let the g
 A metric over its cap reads `OVER ITS CAP of 500 by 1.1 (a target set by hand)` in the
 table, and the check ends with what to do: cut the bundle, or raise `cap` and say why.
 
-`static.renderer_entry_js_kb` has a cap of 500 (the B3 target), waiting on B3 (#88)
-since today's entry (574 KB) is over it. The cap is checked against
+`static.renderer_entry_js_kb` has a cap of 500, the B3 target. B3 (#88) took the entry
+from 574.2 to 498.4 KB (510,284 bytes). The cap is checked against
 the renderer JS the window loads before first paint: every `.js` file that
 `out/renderer/index.html` names (the entry script and its modulepreloads), summed
-uncompressed, in KiB (bytes / 1024). Lazy chunks do not count. B3 measures 494.0 KB alone;
-with UI-18 and UI-17 on top it measures 513,168 bytes, 501.1 KB, which the check reports
-as 1.1 over the cap.
+uncompressed, in KiB (bytes / 1024). Lazy chunks do not count. With UI-18 and UI-17 on top of
+B3 the entry measures 513,168 bytes, 501.1 KB, which the check fails as `OVER ITS CAP of
+500 by 1.1`: lazy-load more, or raise `cap` and say why.
 
-The stale rule does not make the cap redundant. B3 takes the entry from about 574 to 494
-KB, 14% down and under its min (516.8), so the check fails as stale and asks for a
-re-baseline. But the re-baseline sets the max 10% over the new size (543.4 for 494), so
-without a cap the entry could grow back past the target. A smaller cut (under 10%) would
-not fire the stale rule at all, and the max would stay at 631.7. The cap holds the max at
+The stale rule does not make the cap redundant. B3 took the entry 13% down, under its
+min (516.8), so the check failed as stale and asked for a re-baseline. But the re-baseline
+alone sets the max 10% over the new size (548.3 for 498.4), so without a cap the entry
+could grow back past the target. A smaller cut (under 10%) would not fire the stale rule at
+all, and the max would have stayed at 631.7. The cap holds the max at
 500 whatever the baseline; the min still follows the measured size, so a further cut is
 still caught as stale.
 
