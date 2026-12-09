@@ -65,7 +65,7 @@ describe('TurnTracker', () => {
       Effect.gen(function* () {
         const { tracker, types, stopped } = yield* setup
         yield* tracker.begin('t', 'turn-1')
-        yield* tracker.abandon('t', 'turn-1')
+        yield* tracker.abandon('t', 'turn-1', true)
         yield* tracker.started('t', 'native-1')
         expect(stopped).toEqual(['native-1'])
         expect(tracker.current('t')).toBeNull()
@@ -80,7 +80,7 @@ describe('TurnTracker', () => {
         const { tracker, types, stopped } = yield* setup
         yield* tracker.begin('t', 'turn-1')
         yield* tracker.started('t', 'native-1')
-        yield* tracker.abandon('t', 'turn-1')
+        yield* tracker.abandon('t', 'turn-1', true)
         expect(stopped).toEqual(['native-1'])
         expect(types()).toEqual(['turn.started', 'ended:interrupted'])
         expect(tracker.isEnded('t', 'native-1')).toBe(true)
@@ -91,7 +91,7 @@ describe('TurnTracker', () => {
       Effect.gen(function* () {
         const { tracker, stopped } = yield* setup
         yield* tracker.begin('t', 'turn-1')
-        yield* tracker.abandon('t', 'turn-1')
+        yield* tracker.abandon('t', 'turn-1', true)
         yield* tracker.begin('t', 'turn-2')
         yield* tracker.started('t', 'native-1')
         yield* tracker.started('t', 'native-2', 'turn-2')
@@ -102,11 +102,24 @@ describe('TurnTracker', () => {
       }),
     )
 
+    it.effect('a refused send never started, so the provider’s own next turn is adopted, not stopped', () =>
+      Effect.gen(function* () {
+        const { tracker, types, stopped } = yield* setup
+        yield* tracker.begin('t', 'turn-1')
+        yield* tracker.abandon('t', 'turn-1', false)
+        yield* TestClock.adjust('30 seconds')
+        yield* tracker.started('t', 'native-bg')
+        expect(stopped).toEqual([])
+        expect(types()).toEqual(['turn.started'])
+        expect(tracker.isEnded('t', 'native-bg')).toBe(false)
+      }),
+    )
+
     it.effect('no longer counts once its window passed: a later start is the provider’s own', () =>
       Effect.gen(function* () {
         const { tracker, types, stopped } = yield* setup
         yield* tracker.begin('t', 'turn-1')
-        yield* tracker.abandon('t', 'turn-1')
+        yield* tracker.abandon('t', 'turn-1', true)
         yield* TestClock.adjust('6 minutes')
         yield* tracker.started('t', 'native-9')
         expect(stopped).toEqual([])
@@ -249,7 +262,7 @@ describe('TurnTracker', () => {
 
       // A turn that ends (or is abandoned) while someone waits releases them.
       const ended = yield* Effect.forkChild(Effect.flip(tracker.awaitStarted('t', 'turn-2', '10 seconds')))
-      yield* tracker.abandon('t', 'turn-2')
+      yield* tracker.abandon('t', 'turn-2', true)
       expect((yield* Fiber.join(ended))._tag).toBe('ProviderRequestError')
       expect(tracker.current('t')).toBeNull()
     }),

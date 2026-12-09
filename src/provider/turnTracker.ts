@@ -71,10 +71,13 @@ export interface TurnTracker {
   readonly endUnbegun: (threadId: string, turnId: TurnId) => Effect.Effect<void>
   /**
    * The native send failed: forget the turn without a terminal (the manager rolls back its echo).
-   * The provider may still take it: a start that already came is stopped now (its turn ends as
-   * interrupted), and one that comes later is stopped then, through `stopLate`, never adopted.
+   * A start that already came is stopped now (its turn ends as interrupted). When the failure
+   * leaves it unknown whether the provider took the send (`mayStillStart`: a timeout, a lost
+   * connection), a start that comes later is stopped then, through `stopLate`, never adopted. A
+   * refusal never starts a turn, so nothing is remembered: the provider's own next turn is
+   * adopted as usual, as T3 interrupts only a turn it saw start.
    */
-  readonly abandon: (threadId: string, turnId: TurnId) => Effect.Effect<void>
+  readonly abandon: (threadId: string, turnId: TurnId, mayStillStart: boolean) => Effect.Effect<void>
   /**
    * Whether events of this native turn come too late for the page: the turn already ended here,
    * or it started after its send was given up. The adapter drops them.
@@ -336,7 +339,7 @@ export const makeTurnTracker = (options: TurnTrackerOptions): Effect.Effect<Turn
               : emit({ type: 'turn.ended', threadId, turnId, status: 'interrupted', failure: null }),
           ),
         ),
-      abandon: (threadId, turnId) =>
+      abandon: (threadId, turnId, mayStillStart) =>
         lock.withPermit(
           Effect.gen(function* () {
             const turn = open.get(threadId)
@@ -344,7 +347,9 @@ export const makeTurnTracker = (options: TurnTrackerOptions): Effect.Effect<Turn
             open.delete(threadId)
             yield* Deferred.fail(turn.started, notRunning('interrupt'))
             if (turn.phase === 'starting') {
-              givenUp.set(threadId, [...(givenUp.get(threadId) ?? []), yield* Clock.currentTimeMillis])
+              if (mayStillStart) {
+                givenUp.set(threadId, [...(givenUp.get(threadId) ?? []), yield* Clock.currentTimeMillis])
+              }
               return
             }
             // Its start already came, so the page saw it start: it ends here, and it is stopped.
