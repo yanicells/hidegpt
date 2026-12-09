@@ -405,6 +405,22 @@ function adaptSchemaForEffect(value: Schema.Json): Schema.Json {
     node.additionalProperties = false;
   }
 
+  // HideGPT: Codex 0.175 types an untagged union (`DynamicToolCallResponse`) as an `anyOf`
+  // of objects plus a sibling `oneOf` that only names each branch's required key. Effect
+  // cannot intersect the two. The branches are closed above, so they already exclude each
+  // other; drop the `oneOf` hint.
+  if (
+    Array.isArray(node.anyOf) &&
+    Array.isArray(node.oneOf) &&
+    node.oneOf.every(
+      (hint) =>
+        isJsonSchemaNode(hint) &&
+        Object.keys(hint).every((key) => key === "required" || key === "title"),
+    )
+  ) {
+    delete node.oneOf;
+  }
+
   const alternativesKey = "anyOf" in node ? "anyOf" : "oneOf";
   // HideGPT: Codex 0.166 nests an object union inside one alternative (`imageGeneration`
   // items carry either `fileId` or `result`). Splice those branches into this union so
