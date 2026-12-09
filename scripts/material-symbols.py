@@ -13,11 +13,12 @@ The woff2 comes from the `material-symbols` npm package (Apache-2.0); 0.49.0
 reproduces the checked-in paths.
 
 To add an icon, add its name to OPSZ under each size it is drawn at, and
-regenerate. An icon whose name reaches MIcon through a new prop (a component
-that passes its own `icon` or `name` on) also needs a FORWARDERS entry in
-MaterialIcon.test.ts; the test names the site. If two branches conflict in
-symbols.ts, merge OPSZ here and re-run the script; never resolve symbols.ts by
-hand.
+regenerate. A name written as an `icon:` property and drawn as
+`<MIcon name={x.icon} />` needs nothing else. Only a component that passes a
+prop of its own straight to MIcon (`<MIcon name={name} />`, like Decor) needs a
+FORWARDERS entry in MaterialIcon.test.ts; the test names the site. If two
+branches conflict in symbols.ts, merge OPSZ here and re-run the script; never
+resolve symbols.ts by hand.
 """
 
 import re
