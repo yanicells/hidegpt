@@ -111,6 +111,7 @@ const REJECTIONS: Record<Rejection, string> = {
   sign_in_elsewhere: 'This account signs in outside Docs. Sign in, then use Tools → Refresh.',
   tools_in_terminal: 'Manage this library’s tools in a terminal.',
   attachment_unreadable: 'Docs couldn’t read an attached file.',
+  attachment_unsupported: 'Attach a PNG, JPEG, GIF or WebP picture.',
   request_gone: 'This request is no longer waiting for an answer.',
   answer_refused: 'Docs couldn’t send that answer. Try again.',
   no_model: 'Choose a text style first.',

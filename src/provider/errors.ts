@@ -27,6 +27,7 @@ export const Rejection = Schema.Literals([
   'sign_in_elsewhere',
   'tools_in_terminal',
   'attachment_unreadable',
+  'attachment_unsupported',
   'request_gone',
   'answer_refused',
   'no_model',

@@ -131,8 +131,10 @@ async function* silentPrompt(signal: AbortSignal): AsyncGenerator<SDKUserMessage
   })
 }
 
+const imageType = (path: string) => IMAGE_TYPES[extname(path).toLowerCase()]
+
 async function imageBlock(path: string) {
-  const media_type = IMAGE_TYPES[extname(path).toLowerCase()] ?? 'image/png'
+  const media_type = imageType(path) ?? 'image/png'
   const data = (await readFile(path)).toString('base64')
   return { type: 'image' as const, source: { type: 'base64' as const, media_type, data } }
 }
@@ -501,16 +503,19 @@ export function make(
           }
         })
 
+      // A picture Claude can't read is refused here, before anything is sent (T3-C:2529-2543).
       const userContent = (input: TurnInput) =>
-        Effect.tryPromise({
-          try: async (): Promise<SDKUserMessage['message']['content']> => {
-            const pictures = await Promise.all(input.images.map(imageBlock))
-            // Claude Code expands a leading /name into that skill, as it does when typed in the terminal.
-            const prompt = input.skill ? `/${input.skill.name} ${input.text}`.trim() : input.text
-            return [...pictures, ...(prompt ? [{ type: 'text' as const, text: prompt }] : [])]
-          },
-          catch: () => rejected('send', 'attachment_unreadable'),
-        })
+        input.images.some((path) => !imageType(path))
+          ? Effect.fail(rejected('send', 'attachment_unsupported'))
+          : Effect.tryPromise({
+              try: async (): Promise<SDKUserMessage['message']['content']> => {
+                const pictures = await Promise.all(input.images.map(imageBlock))
+                // Claude Code expands a leading /name into that skill, as it does when typed in the terminal.
+                const prompt = input.skill ? `/${input.skill.name} ${input.text}`.trim() : input.text
+                return [...pictures, ...(prompt ? [{ type: 'text' as const, text: prompt }] : [])]
+              },
+              catch: () => rejected('send', 'attachment_unreadable'),
+            })
 
       const pageOf = (blocks: ReadonlyArray<Block>, end: number) => {
         const start = Math.max(0, end - PAGE)

@@ -64,6 +64,16 @@ const send = (session: ProviderSession, threadId: string, text: string) =>
 const ended = (events: ReadonlyArray<AdapterEvent>) => events.filter((event) => event.type === 'turnEnded')
 
 describe('ClaudeAdapter', () => {
+  it.effect('refuses a picture Claude cannot read before sending anything', () =>
+    Effect.gen(function* () {
+      const { fake, session } = yield* open()
+      const input = { text: 'Look', images: ['/tmp/scan.tiff'], skill: null, clientId: session.messageId() }
+      const error = yield* Effect.flip(session.send(DOC, input, SETTINGS))
+      expect(error).toMatchObject({ _tag: 'ProviderRequestError', reason: 'attachment_unsupported' })
+      expect(fake.queries.flatMap((query) => query.prompts)).toEqual([])
+    }),
+  )
+
   it.effect('reads models, efforts and the account from a probe that sends nothing', () =>
     Effect.gen(function* () {
       const { fake, session } = yield* open()
