@@ -1,6 +1,6 @@
 /** @vitest-environment jsdom */
 
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { useRef } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -46,7 +46,7 @@ function mount() {
   return { send, print }
 }
 
-const cmdP = () => fireEvent.keyDown(window, { key: 'p', code: 'KeyP', metaKey: true })
+const cmdP = (repeat = false) => fireEvent.keyDown(window, { key: 'p', code: 'KeyP', metaKey: true, repeat })
 
 describe('DocExtrasMount', () => {
   it('keeps a Cmd+F and a Cmd+P that came before its chunk loaded, and acts on each once', async () => {
@@ -55,10 +55,13 @@ describe('DocExtrasMount', () => {
     expect(screen.queryByTestId('find-bar')).not.toBeInTheDocument()
     send('find')
     cmdP()
+    // A held Cmd+P repeats; only the first press counts, or each repeat would print.
+    cmdP(true)
+    cmdP(true)
     expect(print).not.toHaveBeenCalled()
 
-    // The chunk's first import can take over a second on a loaded machine.
-    expect(await screen.findByTestId('find-input', {}, { timeout: 5000 })).toHaveFocus()
+    // FindCard focuses the field one effect after it renders, and the import itself can be slow under load.
+    await waitFor(() => expect(screen.getByTestId('find-input')).toHaveFocus(), { timeout: 5000 })
     expect(print).toHaveBeenCalledOnce()
 
     // Loaded: keys go straight to the chunk, and are no longer queued to be acted on twice.
