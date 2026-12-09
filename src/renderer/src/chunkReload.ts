@@ -5,24 +5,30 @@
  */
 
 // Visible in DevTools, so it carries no real name (stealth scan).
-const RELOADED_KEY = 'docs:chunk-reloaded'
+const RELOADED_AT_KEY = 'docs:chunk-reloaded-at'
+
+/** After a reload, how long another failed chunk is left to its boundary instead of reloading again. */
+export const RELOAD_AGAIN_MS = 5 * 60_000
 
 /**
  * Reloads the window for a lazy chunk that failed to load (an update replaced
- * the app's files under a running window), at most once per window session.
- * Unlike T3 Code, the flag is never cleared on a good start: main reopens the
- * same document after a reload, so a chunk that still fails would otherwise
- * reload again and again. After the one reload, the chunk's boundary keeps
- * the page without it instead. Returns whether it reloaded.
+ * the app's files under a running window), at most once in `RELOAD_AGAIN_MS`.
+ * Unlike T3 Code, a good start doesn't clear the guard: main reopens the same
+ * document after a reload, so a chunk that still fails would reload again and
+ * again. Within the window the chunk's boundary keeps the page without it;
+ * after it, a later failure (another update) can reload again. Returns whether
+ * it reloaded.
  */
 export function reloadOnceForChunkLoadError(
   getStorage: () => Storage = () => window.sessionStorage,
   reload: () => void = () => window.location.reload(),
+  now = Date.now(),
 ): boolean {
   try {
     const storage = getStorage()
-    if (storage.getItem(RELOADED_KEY) === '1') return false
-    storage.setItem(RELOADED_KEY, '1')
+    const last = Number(storage.getItem(RELOADED_AT_KEY))
+    if (last && now - last < RELOAD_AGAIN_MS) return false
+    storage.setItem(RELOADED_AT_KEY, String(now))
   } catch {
     // Without storage nothing stops a reload loop, so don't reload.
     return false
@@ -31,10 +37,12 @@ export function reloadOnceForChunkLoadError(
   return true
 }
 
-/** Listens for Vite's failed-chunk event for the window's life; call once at startup. */
-export function reloadOnChunkLoadError(): void {
-  window.addEventListener('vite:preloadError', (event) => {
-    // Handled: the window is reloading, so the failed import isn't thrown to a boundary.
-    if (reloadOnceForChunkLoadError()) event.preventDefault()
-  })
+/**
+ * Listens for Vite's failed-chunk event for the window's life; call once at startup.
+ * The event is not cancelled, unlike T3 Code: a cancelled failure resolves the import
+ * to `undefined`, which every loader would have to guard. Uncancelled, each loader sees
+ * the rejection it already handles (a boundary, or a load tried again) while the window reloads.
+ */
+export function reloadOnChunkLoadError(onError: () => unknown = reloadOnceForChunkLoadError): void {
+  window.addEventListener('vite:preloadError', () => void onError())
 }
