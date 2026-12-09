@@ -180,7 +180,7 @@ export function blockToItem(block: Block): Item {
       return {
         kind: 'request',
         id: block.id,
-        request: REQUEST_OF[block.suggestion],
+        request: block.plan ? 'plan' : REQUEST_OF[block.suggestion],
         status:
           block.resolved === 'accepted'
             ? 'accepted'

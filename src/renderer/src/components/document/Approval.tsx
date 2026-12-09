@@ -20,9 +20,6 @@ const WORDING: Record<Exclude<SuggestionKind, 'question'>, string> = {
   format: 'Format',
 }
 
-/** Main's fixed title for a plan (Claude's plan approval); the one title a card shows. */
-const PLAN_TITLE = 'Review the plan?'
-
 /** The text a suggestion puts on the page in the suggester's colour; empty when it adds none. */
 const suggestedText = (block: ApprovalBlock): string => (block.suggestion === 'add' ? block.body : '')
 
@@ -173,7 +170,8 @@ function CardText({ block }: { block: ApprovalBlock }) {
     // A question's card asks its questions; a bare one shows what it asks.
     return block.questions.length ? null : <p className="suggestion-text">{block.body}</p>
   }
-  if (block.title === PLAN_TITLE) return <p className="suggestion-text">{PLAN_TITLE}</p>
+  // A plan's card shows main's fixed plan question (its title), the one title a card shows.
+  if (block.plan) return <p className="suggestion-text">{block.title}</p>
   const added = suggestedText(block)
   return (
     <p className="suggestion-text">

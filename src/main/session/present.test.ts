@@ -97,6 +97,11 @@ describe('present', () => {
     expect(shown('expired')).toMatchObject({ resolved: 'skipped' })
   })
 
+  it('flags a plan so its card asks the plan question, whatever the plan says', () => {
+    expect(presentItem(request('plan', 'pending'))).toMatchObject({ title: 'Review the plan?', plan: true })
+    expect(presentItem(request('form', 'pending'))).not.toHaveProperty('plan')
+  })
+
   it('keeps an adapter’s own title unless it would leak, and puts output after the subject', () => {
     const titled = (title: string) => tool('other', 'completed', { legacy: { title } })
     expect(presentItem(titled('Searched the web'))).toMatchObject({ title: 'Searched the web' })

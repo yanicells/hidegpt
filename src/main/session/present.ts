@@ -45,6 +45,7 @@ const TOOL_TITLES: Record<ToolKind, Record<ToolStatus, string>> = {
     failed: 'Couldn’t summarize earlier content',
   },
   review: { running: 'Reviewing', completed: 'Reviewed', failed: 'The review didn’t finish' },
+  image: { running: 'Making an image', completed: 'Image', failed: 'Couldn’t make an image' },
   other: { running: 'Doing a step', completed: 'Did a step', failed: 'A step didn’t finish' },
 }
 
@@ -56,6 +57,7 @@ const REQUESTS: Record<RequestKind, { readonly suggestion: SuggestionKind; reado
   tool_access: { suggestion: 'add', title: 'Allow this step?' },
   user_input: { suggestion: 'question', title: 'Needs your reply' },
   form: { suggestion: 'add', title: 'Fill in these details?' },
+  plan: { suggestion: 'add', title: 'Review the plan?' },
 }
 
 /** What a card asks before a tool of this kind runs (Claude tools, OpenCode permissions). */
@@ -70,6 +72,7 @@ const TOOL_REQUESTS: Record<ToolKind, string> = {
   subagent: 'Allow this step?',
   compaction: 'Allow this step?',
   review: 'Allow this step?',
+  image: 'Allow this step?',
   other: 'Allow this step?',
 }
 
@@ -142,6 +145,7 @@ function present(item: Item): Block {
         questions: item.questions,
         resolved: RESOLVED[item.status],
         pending: item.status === 'sending',
+        ...(item.request === 'plan' ? { plan: true } : {}),
       }
     }
     case 'notice':
