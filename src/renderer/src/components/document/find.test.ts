@@ -34,11 +34,20 @@ describe('findRanges', () => {
   it('matches whitespace as the page renders it: soft breaks and space runs are one space, except in pre', () => {
     const root = page('<p>light\n  dependent <i>  reactions</i></p><pre>two  spaces</pre>')
     expect(texts(findRanges(root, 'light dependent reactions'))).toEqual(['light\n  dependent   reactions'])
-    // The query's own space runs collapse too.
+    // The query's own space runs collapse too, outside pre.
     expect(texts(findRanges(root, 'dependent  reactions'))).toEqual(['dependent   reactions'])
-    expect(texts(findRanges(root, 'two  spaces'))).toEqual([])
+    // A pre block keeps its spaces: it matches the query as typed.
+    expect(texts(findRanges(root, 'two  spaces'))).toEqual(['two  spaces'])
     expect(texts(findRanges(root, 'two spaces'))).toEqual([])
     expect(findRanges(root, '   ')).toEqual([])
+  })
+
+  it('finds a no-break space with a typed space, and no space where a paragraph starts or ends', () => {
+    const root = page('<p>\n  ATP&nbsp;synthase \n</p><p>making ATP</p>')
+    expect(texts(findRanges(root, 'ATP synthase'))).toEqual(['ATP\u00a0synthase'])
+    // Only the second paragraph has a space before ATP; the first one's leading whitespace is not drawn.
+    expect(texts(findRanges(root, ' atp'))).toEqual([' ATP'])
+    expect(findRanges(root, 'synthase ')).toEqual([])
   })
 
   it('searches walked runs again without walking the page', () => {

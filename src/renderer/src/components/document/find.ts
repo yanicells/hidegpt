@@ -12,18 +12,23 @@
 /** Elements that end a run of text: a match never spans two of them, as in Docs. */
 const PARAGRAPH = 'p, li, h1, h2, h3, h4, h5, h6, pre, td, th, blockquote, dt, dd, figcaption, summary, .doc-block'
 
-/** Not page text: the writing line, controls, anything drawn only for looks, and a folded callout's body. */
+/**
+ * Not page text: the writing line, controls, anything drawn only for looks, and a folded callout's body.
+ * FindCard watches the `open`, `hidden` and `aria-hidden` attributes for changes; keep the two in step.
+ */
 const SKIP = '.composer-wrap, [aria-hidden="true"], [hidden], button, details:not([open]) > :not(summary)'
 
 /** Whitespace the page collapses to one space when it renders (outside `pre`): space, \t, \n, \f, \r. */
 const isSpace = (code: number) => code === 32 || (code >= 9 && code <= 13 && code !== 11)
+const NBSP = 0xa0
 
 /**
- * One paragraph's text as it renders: whitespace runs outside `pre` are one
- * space, as the page shows them. `map[i]` is the offset in the raw text of
- * `text[i]`, and `starts[n]` the raw offset where `nodes[n]` begins.
+ * One paragraph's text as it renders: outside `pre`, whitespace runs are one
+ * space and none starts or ends the paragraph; a no-break space reads as a
+ * space. `map[i]` is the offset in the raw text of `text[i]`, `starts[n]` the
+ * raw offset where `nodes[n]` begins, and `pre` whether the run keeps its spaces.
  */
-export type Run = { nodes: Text[]; starts: number[]; text: string; map: number[]; folded?: string }
+export type Run = { nodes: Text[]; starts: number[]; text: string; map: number[]; pre: boolean; folded?: string }
 
 /**
  * Lower-cases `text` one character at a time, keeping any character whose
@@ -50,27 +55,37 @@ function finish(nodes: Text[], pre: boolean[]): Run {
   let raw = 0
   let text = ''
   const map: number[] = []
-  let spaced = false
+  // Collapsible whitespace is not drawn at the start of a paragraph, so it starts as if after a space...
+  let spaced = true
+  let trailing = false
   for (const [index, node] of nodes.entries()) {
     starts.push(raw)
     const data = node.data
     for (let at = 0; at < data.length; at++) {
-      const char = data[at]!
-      if (!pre[index] && isSpace(data.charCodeAt(at))) {
+      const code = data.charCodeAt(at)
+      if (!pre[index] && isSpace(code)) {
         if (!spaced) {
           text += ' '
           map.push(raw + at)
+          trailing = true
         }
         spaced = true
         continue
       }
       spaced = false
-      text += char
+      trailing = false
+      // A no-break space draws as a space, so a typed space finds it.
+      text += code === NBSP ? ' ' : data[at]!
       map.push(raw + at)
     }
     raw += data.length
   }
-  return { nodes, starts, text, map }
+  // ...nor at its end.
+  if (trailing) {
+    text = text.slice(0, -1)
+    map.pop()
+  }
+  return { nodes, starts, text, map, pre: pre.every(Boolean) }
 }
 
 /** The page's text under `root`, one run per paragraph. */
@@ -108,11 +123,15 @@ function locate(run: Run, index: number, end: boolean): [Text, number] {
 
 /** Every match of `query` in `runs`, in document order. Case-insensitive unless `matchCase`. */
 export function searchRuns(runs: readonly Run[], query: string, matchCase = false): Range[] {
-  const wanted = collapse(query)
-  if (!wanted.trim()) return []
-  const needle = matchCase ? wanted : fold(wanted)
+  const typed = query.replaceAll('\u00a0', ' ')
+  if (!typed.trim()) return []
+  const prepare = (text: string) => (matchCase ? text : fold(text))
+  // A `pre` block keeps its spaces, so it is searched for the query as typed; the rest as it renders.
+  const kept = prepare(typed)
+  const collapsed = prepare(collapse(typed))
   const ranges: Range[] = []
   for (const run of runs) {
+    const needle = run.pre ? kept : collapsed
     const haystack = matchCase ? run.text : (run.folded ??= fold(run.text))
     for (let index = haystack.indexOf(needle); index !== -1; index = haystack.indexOf(needle, index + needle.length)) {
       const range = run.nodes[0]!.ownerDocument.createRange()
