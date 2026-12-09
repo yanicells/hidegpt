@@ -226,8 +226,11 @@ do smaller pieces of the OpenCode and Claude adapters (each marked in place),
 such as how the Claude adapter binds a result to its turn and stops a turn's
 background tasks. In the window, the cached Markdown renderer and streaming
 block splitter come from T3 Code's web app, the store's selectors follow its
-thread-detail state, and the font menu adds its faces the way T3's terminal adds
-its symbols font. The tooling follows T3 Code too: the oxlint rules, Effect
-diagnostics, knip config, CI workflow, pre-commit checks, and VS Code setup are
-adapted from its setup. T3 Code is MIT licensed, Copyright (c) 2026 T3 Tools
-Inc.; the full notice is in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+thread-detail state, the font menu adds its faces the way T3's terminal adds its
+symbols font, the document's shortcut matching and right-click menu follow its
+keybinding matcher and context-menu handler, and a chunk that fails to load
+reloads the window once, as its chunk reload guard does. The tooling follows T3
+Code too: the oxlint rules, Effect diagnostics, knip config, CI workflow,
+pre-commit checks, and VS Code setup are adapted from its setup. T3 Code is MIT
+licensed, Copyright (c) 2026 T3 Tools Inc.; the full notice is in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
