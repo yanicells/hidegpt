@@ -71,6 +71,7 @@ export const SCENARIOS = [
   'subagent_outlives_stop',
   'provider_notice',
   'terminal_once',
+  'duplicate_terminal',
   'passthrough_tools',
   'passthrough_requests',
   'passthrough_notices',
@@ -692,6 +693,23 @@ const SCENARIO_BODIES: Record<ScenarioName, Scenario> = {
         [completed.turnId, 'completed'],
         [stopped, 'interrupted'],
         [failed, 'failed'],
+      ])
+    }),
+
+  // A provider may report one turn's end more than once (OpenCode sends an error, then idles), and
+  // a repeat can land after the turn ended. The turn ends once, and the repeat ends nothing else.
+  duplicate_terminal: (run) =>
+    Effect.gen(function* () {
+      const failed = yield* begin(run, 'First')
+      yield* run.script.fail('provider_error')
+      yield* awaitEnd(run, failed)
+      yield* run.script.foreignTerminal
+      yield* settle
+      const next = yield* answeredTurn(run, 'Second', 'Done.')
+      const ended = run.thread().filter((event): event is Ended => event.type === 'turn.ended')
+      expect(ended.map((event) => [event.turnId, event.status])).toEqual([
+        [failed, 'failed'],
+        [next.turnId, 'completed'],
       ])
     }),
 
