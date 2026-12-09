@@ -31,7 +31,13 @@ describe('DocShortcuts', () => {
     expect(event.defaultPrevented).toBe(true)
 
     // Ctrl+P is not the macOS shortcut.
-    fireEvent.keyDown(window, { key: 'p', code: 'KeyP', ctrlKey: true })
+    fireEvent.keyDown(window, { key: 'p', code: 'KeyP', metaKey: false, ctrlKey: true })
+    expect(print).toHaveBeenCalledOnce()
+
+    // A key something else already handled (a dialog, a field) is left alone.
+    const handled = new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', metaKey: true, cancelable: true })
+    handled.preventDefault()
+    window.dispatchEvent(handled)
     expect(print).toHaveBeenCalledOnce()
   })
 
