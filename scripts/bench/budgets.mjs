@@ -50,7 +50,8 @@ function boundsFor(low, high, { headroom = HEADROOM, slack: own, cap = Infinity 
  * Checks `result` against `budgets`. Every budgeted metric must be a count, measured, and
  * within its bounds: over `max` is a regression (`over cap` when the max is a hand-set size
  * target), under `min` a stale budget, and a metric the run did not produce fails too, so a
- * renamed phase cannot pass silently. `only`
+ * renamed phase cannot pass silently. A metric `waiting` on a PR (a target that PR
+ * meets) is checked and reported but does not fail until the field is removed. `only`
  * limits the check to some metrics (the bundle sizes, which need no app).
  */
 export function checkBudgets(result, budgets, { only = () => true } = {}) {
@@ -61,9 +62,9 @@ export function checkBudgets(result, budgets, { only = () => true } = {}) {
   const differ = staticOnly ? [] : SESSION_OPTIONS.filter((key) => result.options?.[key] !== budgets.options?.[key])
   const rows = Object.entries(budgets.metrics)
     .filter(([name]) => only(name))
-    .map(([name, { min, max, cap }]) => {
+    .map(([name, { min, max, cap, waiting }]) => {
       const value = values[name]
-      const status =
+      const measuredStatus =
         tier(name) !== 'count'
           ? 'not a count'
           : value === undefined
@@ -75,9 +76,21 @@ export function checkBudgets(result, budgets, { only = () => true } = {}) {
               : value < min
                 ? 'stale'
                 : 'ok'
-      return { name, min, max, cap, value: value === undefined ? null : round(value), status }
+      const held = waiting !== undefined && ['over', 'over cap', 'stale'].includes(measuredStatus)
+      const status = held ? 'waiting' : measuredStatus
+      return {
+        name,
+        min,
+        max,
+        cap,
+        waiting,
+        would: measuredStatus,
+        value: value === undefined ? null : round(value),
+        status,
+      }
     })
-  return { rows, differ, passed: differ.length === 0 && rows.every((row) => row.status === 'ok') }
+  const passed = differ.length === 0 && rows.every((row) => row.status === 'ok' || row.status === 'waiting')
+  return { rows, differ, passed }
 }
 
 /**
@@ -98,7 +111,7 @@ export function updateBudgets(results, budgets) {
     const values = runs.map((run) => run[name])
     const [low, high] = [Math.min(...values), Math.max(...values)]
     const own = Object.fromEntries(
-      ['headroom', 'slack', 'cap', 'ratchet']
+      ['headroom', 'slack', 'cap', 'ratchet', 'waiting']
         .filter((key) => previous[key] !== undefined)
         .map((key) => [key, previous[key]]),
     )
@@ -123,6 +136,7 @@ const NOTES = {
   missing: () => 'MISSING from the run',
   'not a count': () => 'NOT A COUNT: only counts can be budgeted',
   ok: () => 'ok',
+  waiting: (row) => `waiting on ${row.waiting}: ${NOTES[row.would](row)}`,
 }
 
 /** The check as a plain-text table, with a line saying what to do when it failed. */
@@ -141,18 +155,26 @@ export function checkReport({ rows, differ, passed }, budgets) {
     lines.push('', `The budgets hold for the default session (${sides}); run the check without changing them.`)
   }
   const stale = rows.some((row) => row.status === 'stale')
-  const capped = rows.filter((row) => row.status === 'over cap').map((row) => row.name)
+  const capped = rows.filter((row) => row.status === 'over cap' || row.would === 'over cap').map((row) => row.name)
   if (capped.length) {
     lines.push(
       '',
       `${capped.join(', ')} is over its cap, a size target that --update keeps. Cut the bundle (load more lazily), or raise \`cap\` in budgets.json and say why in the PR.`,
     )
   }
+  for (const row of rows.filter((row) => row.status === 'waiting')) {
+    lines.push(
+      '',
+      `${row.name} waits on ${row.waiting} and does not fail the check yet. Once ${row.waiting} merges, remove \`waiting\` from budgets.json and run \`pnpm bench:check --update\`.`,
+    )
+  }
   lines.push(
     '',
     passed
-      ? 'All budgets met.'
-      : stale && rows.every((row) => row.status === 'ok' || row.status === 'stale')
+      ? rows.some((row) => row.status === 'waiting')
+        ? 'All budgets met, apart from those waiting on a PR.'
+        : 'All budgets met.'
+      : stale && rows.every((row) => ['ok', 'stale', 'waiting'].includes(row.status))
         ? 'A budget is stale: a count fell. Run `pnpm bench:check --update` and commit budgets.json, so the gain is kept (docs/performance.md).'
         : 'Over budget. Fix the regression, or if the change is intended, run `pnpm bench:check --update`, commit budgets.json and say why in the PR (docs/performance.md).',
   )

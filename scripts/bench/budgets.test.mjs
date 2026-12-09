@@ -58,6 +58,30 @@ describe('checkBudgets', () => {
     expect(checkBudgets(small, limits)).toMatchObject({ passed: false, differ: ['turns'] })
   })
 
+  it('reports a metric waiting on a PR without failing, and fails it once the wait is removed', () => {
+    const waiting = budgets({
+      'static.renderer_woff_files': { min: 32, max: 0, cap: 0, waiting: '#91' },
+      'static.renderer_entry_js_kb': { min: 512.9, max: 500, cap: 500, waiting: '#88' },
+    })
+    const build = {
+      commit: 'abc1234',
+      static: { 'static.renderer_woff_files': 36, 'static.renderer_entry_js_kb': 501.1 },
+    }
+    const checked = checkBudgets(build, waiting)
+    expect(checked.passed).toBe(true)
+    expect(statusOf(checked)).toEqual({
+      'static.renderer_woff_files': 'waiting',
+      'static.renderer_entry_js_kb': 'waiting',
+    })
+    const report = checkReport(checked, waiting)
+    expect(report).toContain('waiting on #91: OVER ITS CAP of 0 by 36')
+    expect(report).toContain('waiting on #88: OVER ITS CAP of 500 by 1.1')
+    expect(report).toMatch(/All budgets met, apart from those waiting on a PR/)
+    const { waiting: _, ...live } = waiting.metrics['static.renderer_woff_files']
+    const merged = checkBudgets(build, budgets({ 'static.renderer_woff_files': live }))
+    expect(statusOf(merged)).toEqual({ 'static.renderer_woff_files': 'over cap' })
+  })
+
   it('checks only the bundle sizes of a build when asked, with no session to compare', () => {
     const build = { commit: 'abc1234', static: { 'static.main_js_kb': 2300 } }
     const checked = checkBudgets(build, limits, { only: (name) => name.startsWith('static.') })

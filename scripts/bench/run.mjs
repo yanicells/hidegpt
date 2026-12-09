@@ -207,6 +207,8 @@ function staticSizes() {
     'static.renderer_css_gz_kb': gz(css),
     'static.renderer_fonts_kb': kb(fonts),
     'static.renderer_font_files': fonts.length,
+    // Electron reads woff2; a .woff file in the build is dead weight (B2 removed them).
+    'static.renderer_woff_files': renderer.filter((file) => file.endsWith('.woff')).length,
     'static.main_js_kb': kb(mainJs),
     'static.main_largest_chunk_kb': Math.max(0, ...mainJs.map((file) => statSync(file).size / 1024)),
     'static.preload_kb': kb(preload),
