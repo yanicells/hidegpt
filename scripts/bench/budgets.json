@@ -26,7 +26,8 @@
       "low": 65963,
       "high": 69347,
       "min": 59366,
-      "max": 76282
+      "max": 76282,
+      "headroom": 0.15
     },
     "stream300.renders_per_commit_p50": {
       "low": 7,
@@ -115,8 +116,7 @@
       "high": 574.2,
       "min": 516.8,
       "max": 500,
-      "cap": 500,
-      "waiting": "#88"
+      "cap": 500
     },
     "static.renderer_woff_files": {
       "low": 0,
