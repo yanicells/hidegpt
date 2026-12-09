@@ -18,7 +18,7 @@ import type { ProviderAdapter, ProviderSession } from './ProviderAdapter'
  */
 const ADAPTERS: ReadonlyArray<ProviderAdapter> = [
   CodexAdapter.make(makeFakeCodex().connect),
-  fromLegacy(OpenCodeAdapter.make(makeFakeOpenCode().connect)),
+  OpenCodeAdapter.make(makeFakeOpenCode().connect),
   fromLegacy(ClaudeAdapter.make(() => Promise.resolve(makeFakeClaude().sdk))),
 ]
 

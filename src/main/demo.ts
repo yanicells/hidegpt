@@ -18,7 +18,7 @@ export const layer = layerLoaders({
       import('../opencode/OpenCodeAdapter'),
       import('../opencode/demo'),
     ])
-    return fromLegacy(make(makeDemoOpenCode().connect))
+    return make(makeDemoOpenCode().connect)
   },
   claude: PERSONAL_BUILD
     ? async () => {

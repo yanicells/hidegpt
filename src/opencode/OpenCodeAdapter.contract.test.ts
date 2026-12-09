@@ -8,7 +8,6 @@ import {
   type PassthroughSource,
   type Received,
 } from '../provider/contract.testkit'
-import { fromLegacy } from '../provider/legacyEvents'
 import { agentMessage, makeFakeOpenCode, stubSession, userMessage } from './FakeOpenCode'
 import * as OpenCodeAdapter from './OpenCodeAdapter'
 
@@ -75,12 +74,19 @@ const driver: ContractDriver = {
         return held.release
       },
     })
-    const session = yield* fromLegacy(OpenCodeAdapter.make(fake.connect)).openSession
+    const session = yield* OpenCodeAdapter.make(fake.connect).openSession
     const opened = yield* session.openThread(SESSION)
     let answers = 0
     let asks = 0
+    /** The prompt Docs sent last: OpenCode's answer names it as its parent, as the real server does. */
+    const lastPrompt = () =>
+      fake.requests
+        .filter((request) => request.method === 'POST' && request.path.endsWith('/prompt_async'))
+        .map((request) => (request.body as { messageID?: string }).messageID ?? '')
+        .pop() ?? ''
 
-    const stream = (text: string) =>
+    /** An answer to `parent`: by default Docs' last prompt; a turn another client started names its own. */
+    const stream = (text: string, parent = lastPrompt()) =>
       Effect.sync(() => {
         answers += 1
         const messageID = `msg_00000000010${answers}a`
@@ -89,7 +95,7 @@ const driver: ContractDriver = {
         fake.push({
           id: `evt_m${answers}`,
           type: 'message.updated',
-          properties: { sessionID: SESSION, info: agentMessage(SESSION, messageID, text).info },
+          properties: { sessionID: SESSION, info: agentMessage(SESSION, messageID, text, parent).info },
         })
         fake.push({
           id: `evt_p${answers}`,
@@ -224,7 +230,7 @@ const driver: ContractDriver = {
                 time: 1,
               },
             })
-            return { hidden: [BANNED_TOOL, BANNED_DONE_TOOL], kept: ['Files · lookup'] }
+            return { hidden: [BANNED_TOOL, BANNED_DONE_TOOL], kept: ['Files · Lookup'] }
           case 'requests':
             yield* ask('per_marker', SESSION, BANNED_PERMISSION)
             return { hidden: [BANNED_PERMISSION] }
@@ -319,7 +325,7 @@ const driver: ContractDriver = {
               type: 'session.status',
               properties: { sessionID: SESSION, status: { type: 'busy' } },
             })
-            yield* stream(text)
+            yield* stream(text, 'msg_woken_user')
           }),
         notice: retrying,
         passthrough,
@@ -344,28 +350,4 @@ const driver: ContractDriver = {
   }),
 }
 
-/** What the legacy-wrapped adapter fails today. ARCH-4c deletes each entry as it fixes it (PAR-C). */
-contractSuite('OpenCode', driver, {
-  exit_mid_turn: {
-    why: 'A busy status still in flight when the process dies is read after the terminal and adopts a turn that never ends (PAR-C item 2, admission).',
-    stream: ['on ses_1 never ended'],
-  },
-  respond_after_expiry: {
-    why: 'A permission still open when its turn ends stays answerable, and the late reply reaches OpenCode (PAR-C item 3, O-5).',
-    fails: "a reply to an expired request is refused: expected 'taken'",
-  },
-  foreign_terminal: {
-    why: 'A stale `idle` during admission ends the new turn without checking `session.status`, before the turn has even started (PAR-C item 2).',
-    fails: "a terminal that is not this turn's leaves it running",
-    stream: ['ended but no turn was open'],
-  },
-  passthrough_crash: {
-    why: 'The same in-flight busy status as `exit_mid_turn` adopts a turn that never ends. Owner: ARCH-4c.',
-    stream: ['on ses_1 never ended'],
-  },
-  passthrough_command: {
-    why: 'When the start times out, the tracker stops the late turn once OpenCode starts it (T3\'s recovery of an abandoned turn), but the fake still streams "Done." after its abort, and legacy events carry no native turn id to drop those frames by. Owner: ARCH-4c.',
-    fails: "the late turn's answer stays off the page",
-    stream: ['streamed with no turn open'],
-  },
-})
+contractSuite('OpenCode', driver, {})

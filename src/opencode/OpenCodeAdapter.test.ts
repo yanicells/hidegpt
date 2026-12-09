@@ -1,3 +1,7 @@
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
 import { describe, expect, it } from '@effect/vitest'
 import * as Cause from 'effect/Cause'
 import * as Effect from 'effect/Effect'
@@ -9,10 +13,7 @@ import * as Stream from 'effect/Stream'
 import * as TestClock from 'effect/testing/TestClock'
 
 import { BinaryMissingError } from '../provider/errors'
-import type {
-  LegacyAdapterEvent as AdapterEvent,
-  LegacyProviderSession as ProviderSession,
-} from '../provider/legacyEvents'
+import type { AdapterEvent, ProviderSession } from '../provider/ProviderAdapter'
 import type { ProcessSupervisor, SpawnOptions } from '../provider/ProcessSupervisor'
 import {
   agentMessage,
@@ -55,12 +56,27 @@ const open = (options: FakeOpenCodeOptions = {}) =>
     return { fake, session, events }
   })
 
-const send = (session: ProviderSession, text: string) =>
+/** `open`, with the document open: only an open document's turns are reported, as in the app. */
+const openDoc = (options: FakeOpenCodeOptions = {}) =>
+  Effect.gen(function* () {
+    const opened = yield* open(options)
+    yield* opened.session.openThread(SESSION)
+    return opened
+  })
+
+let turns = 0
+/** Sends `text` as a new turn; returns the turn's id and the message id Docs sent. */
+const send = (session: ProviderSession, text: string, images: ReadonlyArray<string> = []) =>
   Effect.gen(function* () {
     const clientId = session.messageId()
-    yield* session.send(SESSION, { text, images: [], skill: null, clientId }, SETTINGS)
-    return clientId
+    const turnId = `turn-${(turns += 1)}`
+    yield* session.send(SESSION, turnId, { text, images, skill: null, clientId }, SETTINGS)
+    return { turnId, clientId }
   })
+
+const ended = (events: ReadonlyArray<AdapterEvent>) => events.filter((event) => event.type === 'turn.ended')
+const items = (events: ReadonlyArray<AdapterEvent>) =>
+  events.flatMap((event) => (event.type === 'item.upserted' ? [event.item] : []))
 
 const requested = (fake: FakeOpenCode, method: string, path: string) =>
   fake.requests.filter((request) => request.method === method && request.path === path)
@@ -121,8 +137,8 @@ describe('OpenCodeAdapter', () => {
       const { fake, session, events } = yield* open({ reply: () => 'Attention comes first.' })
       yield* session.openThread(SESSION)
       const reads = requested(fake, 'GET', `/session/${SESSION}/message`).length
-      const clientId = yield* send(session, 'Why?')
-      yield* until(() => events.some((event) => event.type === 'turnEnded'))
+      const { clientId } = yield* send(session, 'Why?')
+      yield* until(() => ended(events).length > 0)
 
       const prompt = requested(fake, 'POST', `/session/${SESSION}/prompt_async`)[0]
       expect(prompt?.body).toMatchObject({
@@ -132,22 +148,24 @@ describe('OpenCodeAdapter', () => {
       })
       expect(prompt?.query.get('directory')).toBe('/tmp/course')
       expect(clientId).toMatch(/^msg_[0-9a-f]{12}[0-9A-Za-z]{28}$/)
-      // The echo already shows the question: no user block, and no extra GET to reconcile it.
-      expect(events.some((event) => event.type === 'block' && event.block.kind === 'user')).toBe(false)
+      // The echo already shows the question: no user item, and no extra GET to reconcile it.
+      expect(items(events).some((item) => item.kind === 'user')).toBe(false)
       expect(requested(fake, 'GET', `/session/${SESSION}/message`).length).toBe(reads)
 
-      const deltas = events.flatMap((event) => (event.type === 'text' ? [event.delta] : []))
+      const deltas = events.flatMap((event) => (event.type === 'item.delta' ? [event.delta] : []))
       expect(deltas.join('')).toBe('Attention comes first.')
-      expect(events.findLast((event) => event.type === 'block')).toMatchObject({
-        block: { kind: 'agent', text: 'Attention comes first.' },
-      })
-      expect(events.map((event) => event.type)).toContain('turnStarted')
+      expect(items(events).at(-1)).toMatchObject({ kind: 'assistant', text: 'Attention comes first.', phase: 'final' })
+      expect(events.map((event) => event.type)).toContain('turn.started')
+      expect(ended(events)).toEqual([
+        { type: 'turn.ended', threadId: SESSION, turnId: expect.any(String), status: 'completed', failure: null },
+      ])
     }),
   )
 
   it.effect('never shows reasoning, even though its deltas use the text field', () =>
     Effect.gen(function* () {
-      const { fake, events } = yield* open({ reply: null })
+      const { fake, session, events } = yield* openDoc({ reply: null })
+      yield* send(session, 'Think')
       const part = {
         id: 'prt_r',
         sessionID: SESSION,
@@ -162,15 +180,15 @@ describe('OpenCodeAdapter', () => {
         type: 'message.part.delta',
         properties: { sessionID: SESSION, messageID: 'msg_r', partID: 'prt_r', field: 'text', delta: 'secret plan' },
       })
-      fake.push({ id: 'evt_3', type: 'session.idle', properties: { sessionID: SESSION } })
-      yield* until(() => events.some((event) => event.type === 'turnEnded'))
-      expect(events.filter((event) => event.type === 'text' || event.type === 'block')).toEqual([])
+      fake.finish(SESSION)
+      yield* until(() => ended(events).length > 0)
+      expect(events.filter((event) => event.type === 'item.delta' || event.type === 'item.upserted')).toEqual([])
     }),
   )
 
   it.effect('shows a question typed in another client (the OpenCode TUI)', () =>
     Effect.gen(function* () {
-      const { fake, events } = yield* open({ reply: null })
+      const { fake, events } = yield* openDoc({ reply: null })
       const message = userMessage(SESSION, 'msg_tui', 'Typed in the terminal')
       fake.push({ id: 'evt_m', type: 'message.updated', properties: { sessionID: SESSION, info: message.info } })
       fake.push({
@@ -178,19 +196,17 @@ describe('OpenCodeAdapter', () => {
         type: 'message.part.updated',
         properties: { sessionID: SESSION, part: message.parts[0]!, time: 0 },
       })
-      yield* until(() => events.some((event) => event.type === 'block'))
-      expect(events.find((event) => event.type === 'block')).toMatchObject({
-        block: { kind: 'user', id: 'msg_tui', text: 'Typed in the terminal' },
-      })
+      yield* until(() => items(events).length > 0)
+      expect(items(events)[0]).toEqual({ kind: 'user', id: 'msg_tui', text: 'Typed in the terminal' })
     }),
   )
 
   it.effect('adds no duplicate question when the server ignores the id Docs sent', () =>
     Effect.gen(function* () {
-      const { session, events } = yield* open({ ignoreMessageIds: true, reply: () => 'Ok.' })
+      const { session, events } = yield* openDoc({ ignoreMessageIds: true, reply: () => 'Ok.' })
       yield* send(session, 'From Docs')
-      yield* until(() => events.some((event) => event.type === 'turnEnded'))
-      expect(events.some((event) => event.type === 'block' && event.block.kind === 'user')).toBe(false)
+      yield* until(() => ended(events).length > 0)
+      expect(items(events).some((item) => item.kind === 'user')).toBe(false)
     }),
   )
 
@@ -199,9 +215,9 @@ describe('OpenCodeAdapter', () => {
       const { fake, session, events } = yield* open({ reply: null })
       fake.permissions.push(permission('per_1'), permission('per_other', 'ses_elsewhere'))
       const opened = yield* session.openThread(SESSION)
-      const approvals = opened.blocks.filter((block) => block.kind === 'approval')
+      const approvals = opened.items.filter((item) => item.kind === 'request')
       expect(approvals).toMatchObject([
-        { id: 'approval-per_1', suggestion: 'add', title: 'Run this command?', body: 'git status', resolved: null },
+        { id: 'approval-per_1', request: 'command', status: 'pending', subject: 'git status', detail: 'bash' },
       ])
 
       yield* session.respond(SESSION, 'approval-per_1', { accept: true, answers: {} })
@@ -209,7 +225,7 @@ describe('OpenCodeAdapter', () => {
       yield* until(() => fake.permissions.length === 1)
       yield* Effect.repeat(tick, { times: 5 })
       // Docs answered it, so the server's `replied` event is not reported as news.
-      expect(events.filter((event) => event.type === 'resolved')).toEqual([])
+      expect(items(events)).toEqual([])
     }),
   )
 
@@ -219,7 +235,7 @@ describe('OpenCodeAdapter', () => {
       fake.replyResult = false
       fake.permissions.push(permission('per_2'))
       fake.push({ id: 'evt_p', type: 'permission.asked', properties: permission('per_2') })
-      yield* until(() => events.some((event) => event.type === 'block' && event.block.kind === 'approval'))
+      yield* until(() => items(events).some((item) => item.kind === 'request'))
 
       const failed = yield* Effect.flip(session.respond(SESSION, 'approval-per_2', { accept: true, answers: {} }))
       expect(failed).toMatchObject({ _tag: 'ProviderRequestError', reason: 'answer_refused' })
@@ -248,10 +264,10 @@ describe('OpenCodeAdapter', () => {
       }
       fake.questions.push(request)
       fake.push({ id: 'evt_q', type: 'question.asked', properties: request })
-      yield* until(() => events.some((event) => event.type === 'block' && event.block.kind === 'approval'))
-      expect(events.find((event) => event.type === 'block')).toMatchObject({
+      yield* until(() => items(events).some((item) => item.kind === 'request'))
+      expect(events.find((event) => event.type === 'item.upserted')).toMatchObject({
         threadId: SESSION,
-        block: { id: 'approval-que_1' },
+        item: { id: 'approval-que_1', request: 'user_input' },
       })
 
       yield* session.respond(SESSION, 'approval-que_1', { accept: true, answers: { q0: '3' } })
@@ -265,10 +281,13 @@ describe('OpenCodeAdapter', () => {
       yield* session.openThread(SESSION)
       fake.endStreams()
       yield* TestClock.adjust('1 second')
-      yield* until(() => events.some((event) => event.type === 'reset'))
+      yield* until(() => events.some((event) => event.type === 'thread.reset'))
       expect(fake.subscriptions()).toBe(2)
-      expect(events.find((event) => event.type === 'reset')).toMatchObject({ threadId: SESSION, streaming: false })
-      expect(events.map((event) => event.type)).toContain('turnEnded')
+      expect(events.find((event) => event.type === 'thread.reset')).toMatchObject({
+        threadId: SESSION,
+        activeTurnId: null,
+        items: [{ kind: 'user' }, { kind: 'assistant' }],
+      })
     }),
   )
 
@@ -300,7 +319,7 @@ describe('OpenCodeAdapter', () => {
       if (logLevel === 'Error') logged.push(Cause.pretty(cause))
     })
     return Effect.gen(function* () {
-      const { fake, session } = yield* open()
+      const { fake, session } = yield* openDoc()
       // A malformed update: reading `info.role` throws inside the event mapping.
       fake.push({ id: 'evt_bad', type: 'message.updated', properties: { sessionID: SESSION } } as never)
       const error = yield* Effect.flip(session.awaitExit)
@@ -336,6 +355,7 @@ describe('OpenCodeAdapter', () => {
       const [listed] = yield* session.listSkills('/tmp/course')
       yield* session.send(
         SESSION,
+        'turn-skill',
         { text: 'Explain', images: [], skill: listed ?? null, clientId: session.messageId() },
         SETTINGS,
       )
@@ -348,7 +368,7 @@ describe('OpenCodeAdapter', () => {
       expect(parts[1]).toMatchObject({ synthetic: true })
       expect(parts[1]?.text).toContain('Go slowly.')
       const reopened = yield* session.openThread(SESSION)
-      expect(reopened.blocks.at(-1)).toMatchObject({ kind: 'user', text: 'Explain', skills: ['tutor'] })
+      expect(reopened.items.at(-1)).toMatchObject({ kind: 'user', text: 'Explain', skills: ['tutor'] })
     }),
   )
 
@@ -359,7 +379,7 @@ describe('OpenCodeAdapter', () => {
       const { fake, session, events } = yield* open({ sessions: [stubSession(SESSION, unnamed, '/tmp/course')] })
       const opened = yield* session.openThread(SESSION)
       expect(opened.title).toBe('Untitled document')
-      expect(opened.blocks[0]).toMatchObject({ kind: 'user', text: 'Summarise week 3' })
+      expect(opened.items[0]).toMatchObject({ kind: 'user', text: 'Summarise week 3' })
       // Home's list gives it no name either.
       expect(toDoc(stubSession(SESSION, unnamed))).toMatchObject({ name: null, preview: 'Untitled document' })
       expect(toDoc(stubSession(SESSION, ''))).toMatchObject({ name: null, preview: 'Untitled document' })
@@ -372,9 +392,9 @@ describe('OpenCodeAdapter', () => {
         })
       update('evt_t1', 'New session - 2026-11-27T10:05:00.000Z')
       update('evt_t2', 'Week 4 plan')
-      yield* until(() => events.some((event) => event.type === 'title'))
-      expect(events.filter((event) => event.type === 'title')).toEqual([
-        { type: 'title', threadId: 'ses_new', title: 'Week 4 plan' },
+      yield* until(() => events.some((event) => event.type === 'thread.renamed'))
+      expect(events.filter((event) => event.type === 'thread.renamed')).toEqual([
+        { type: 'thread.renamed', threadId: 'ses_new', title: 'Week 4 plan' },
       ])
     }),
   )
@@ -404,33 +424,36 @@ describe('OpenCodeAdapter', () => {
 
   it.effect('ends the turn with the model error, but not when Docs stopped it', () =>
     Effect.gen(function* () {
-      const { fake, session, events } = yield* open({ reply: null })
+      const { fake, session, events } = yield* openDoc({ reply: null })
       yield* send(session, 'First')
       fake.push({
         id: 'evt_e',
         type: 'session.error',
         properties: {
           sessionID: SESSION,
-          error: { name: 'APIError', data: { message: 'Rate limited.', isRetryable: false } },
+          error: { name: 'APIError', data: { message: 'Overloaded.', statusCode: 503, isRetryable: true } },
         },
       })
-      yield* until(() => events.some((event) => event.type === 'turnEnded'))
-      expect(events.find((event) => event.type === 'turnEnded')).toMatchObject({
-        failure: { class: 'provider_error', detail: 'Rate limited.' },
-      })
+      fake.finish(SESSION)
+      yield* until(() => ended(events).length > 0)
+      expect(ended(events)).toMatchObject([
+        { status: 'failed', failure: { class: 'provider_error', detail: 'Overloaded.', retryable: true } },
+      ])
 
       events.length = 0
-      yield* send(session, 'Second')
-      yield* session.interrupt(SESSION)
-      yield* until(() => events.some((event) => event.type === 'turnEnded'))
+      const { turnId } = yield* send(session, 'Second')
+      yield* session.interrupt(SESSION, turnId)
+      yield* until(() => ended(events).length > 0)
       expect(requested(fake, 'POST', `/session/${SESSION}/abort`)).toHaveLength(1)
-      expect(events.find((event) => event.type === 'turnEnded')).toEqual({ type: 'turnEnded', threadId: SESSION })
+      expect(ended(events)).toEqual([
+        { type: 'turn.ended', threadId: SESSION, turnId, status: 'interrupted', failure: null },
+      ])
     }),
   )
 
   it.effect('starts a turn once, however often OpenCode repeats busy or retry', () =>
     Effect.gen(function* () {
-      const { fake, session, events } = yield* open({ reply: null })
+      const { fake, session, events } = yield* openDoc({ reply: null })
       const status = (id: string, type: 'busy' | 'retry' | 'idle') =>
         fake.push({
           id,
@@ -440,17 +463,133 @@ describe('OpenCodeAdapter', () => {
             status: type === 'retry' ? { type, attempt: 1, message: 'Overloaded', next: 0 } : { type },
           },
         })
-      const started = () => events.filter((event) => event.type === 'turnStarted').length
+      const started = () => events.filter((event) => event.type === 'turn.started').length
       yield* send(session, 'First')
       yield* until(() => started() === 1)
       status('evt_s1', 'retry')
       status('evt_s2', 'busy')
       status('evt_s3', 'idle')
-      yield* until(() => events.some((event) => event.type === 'turnEnded'))
+      yield* until(() => ended(events).length === 1)
       expect(started()).toBe(1)
 
+      // OpenCode starts working on its own (a queued prompt from another client): adopted as a new turn.
       status('evt_s4', 'busy')
       yield* until(() => started() === 2)
+    }),
+  )
+
+  it.effect("reports no turn for a subagent's session, only for the open document", () =>
+    Effect.gen(function* () {
+      const { fake, events } = yield* openDoc({ reply: null })
+      const child = { ...stubSession('ses_child', 'Subtask', '/tmp/course'), parentID: SESSION }
+      fake.push({ id: 'evt_c', type: 'session.created', properties: { sessionID: child.id, info: child } })
+      fake.push({
+        id: 'evt_cb',
+        type: 'session.status',
+        properties: { sessionID: child.id, status: { type: 'busy' } },
+      })
+      fake.finish(child.id)
+      fake.push({
+        id: 'evt_ce',
+        type: 'session.error',
+        properties: {
+          sessionID: child.id,
+          error: { name: 'APIError', data: { message: 'x', statusCode: 500, isRetryable: true } },
+        },
+      })
+      yield* Effect.repeat(tick, { times: 10 })
+      expect(events.filter((event) => event.type.startsWith('turn.'))).toEqual([])
+    }),
+  )
+
+  it.effect('fails every open turn on an error that names no session', () =>
+    Effect.gen(function* () {
+      const { fake, session, events } = yield* openDoc({ reply: null })
+      yield* send(session, 'First')
+      yield* until(() => events.some((event) => event.type === 'turn.started'))
+      fake.push({
+        id: 'evt_e',
+        type: 'session.error',
+        properties: { error: { name: 'APIError', data: { message: 'Down.', statusCode: 502, isRetryable: true } } },
+      })
+      yield* until(() => ended(events).length > 0)
+      expect(ended(events)).toMatchObject([{ status: 'failed', failure: { class: 'provider_error' } }])
+      // The failure is the turn's: no banner besides it.
+      expect(events.some((event) => event.type === 'notice')).toBe(false)
+    }),
+  )
+
+  it.effect('rides out a context overflow OpenCode compacts, and fails a turn that idles before it does', () =>
+    Effect.gen(function* () {
+      const { fake, session, events } = yield* openDoc({ reply: null })
+      const overflow = (id: string) =>
+        fake.push({
+          id,
+          type: 'session.error',
+          properties: { sessionID: SESSION, error: { name: 'ContextOverflowError', data: { message: 'Too long' } } },
+        })
+      yield* send(session, 'First')
+      overflow('evt_o1')
+      fake.push({ id: 'evt_k', type: 'session.compacted', properties: { sessionID: SESSION } })
+      fake.finish(SESSION)
+      yield* until(() => ended(events).length === 1)
+      expect(ended(events)[0]).toMatchObject({ status: 'completed' })
+      expect(items(events)).toContainEqual({
+        kind: 'notice',
+        id: expect.any(String),
+        notice: 'compacted',
+        detail: null,
+      })
+
+      yield* send(session, 'Second')
+      overflow('evt_o2')
+      fake.finish(SESSION)
+      yield* until(() => ended(events).length === 2)
+      expect(ended(events)[1]).toMatchObject({ status: 'failed', failure: { class: 'validation_error' } })
+    }),
+  )
+
+  it.effect('expires a request still open when its turn ends, and refuses a late answer', () =>
+    Effect.gen(function* () {
+      const { fake, session, events } = yield* openDoc({ reply: null })
+      yield* send(session, 'First')
+      fake.permissions.push(permission('per_late'))
+      fake.push({ id: 'evt_p', type: 'permission.asked', properties: permission('per_late') })
+      yield* until(() => items(events).some((item) => item.kind === 'request'))
+      fake.finish(SESSION)
+      yield* until(() => ended(events).length > 0)
+      const late = yield* Effect.flip(session.respond(SESSION, 'approval-per_late', { accept: true, answers: {} }))
+      expect(late).toMatchObject({ reason: 'request_gone' })
+      expect(requested(fake, 'POST', '/permission/per_late/reply')).toEqual([])
+    }),
+  )
+
+  it.effect('attaches an image read off disk, and refuses a type the model cannot take', () =>
+    Effect.gen(function* () {
+      const dir = mkdtempSync(join(tmpdir(), 'hidegpt-opencode-'))
+      const png = join(dir, 'chart.png')
+      writeFileSync(png, Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+      const pdf = join(dir, 'notes.pdf')
+      writeFileSync(pdf, 'notes')
+      const { fake, session, events } = yield* openDoc({ reply: () => 'Seen.' })
+      yield* send(session, 'Look', [png])
+      yield* until(() => ended(events).length > 0)
+      const parts = (
+        requested(fake, 'POST', `/session/${SESSION}/prompt_async`)[0]!.body as {
+          parts: Array<{ type: string; mime?: string; url?: string; filename?: string }>
+        }
+      ).parts
+      expect(parts[1]).toEqual({
+        type: 'file',
+        mime: 'image/png',
+        filename: 'chart.png',
+        url: `data:image/png;base64,${Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString('base64')}`,
+      })
+      const refused = yield* Effect.flip(send(session, 'And this', [pdf]))
+      expect(refused).toMatchObject({ _tag: 'ProviderRequestError', reason: 'attachment_unsupported' })
+      const missing = yield* Effect.flip(send(session, 'And this', [join(dir, 'gone.png')]))
+      expect(missing).toMatchObject({ reason: 'attachment_unreadable' })
+      expect(requested(fake, 'POST', `/session/${SESSION}/prompt_async`)).toHaveLength(1)
     }),
   )
 
@@ -478,9 +617,14 @@ describe('OpenCodeAdapter', () => {
     Effect.gen(function* () {
       const { session } = yield* open({ reply: null })
       const error = yield* Effect.flip(
-        session.send('ses_missing', { text: 'Hi', images: [], skill: null, clientId: session.messageId() }, SETTINGS),
+        session.send(
+          'ses_missing',
+          'turn-missing',
+          { text: 'Hi', images: [], skill: null, clientId: session.messageId() },
+          SETTINGS,
+        ),
       )
-      expect(error.message).toMatch(/could not find that document/)
+      expect(error).toMatchObject({ _tag: 'ProviderRequestError', reason: 'document_missing' })
     }),
   )
 
@@ -512,10 +656,10 @@ describe('OpenCodeAdapter', () => {
       )
       const { session } = yield* open({ messages: { [SESSION]: many } })
       const opened = yield* session.openThread(SESSION)
-      expect(opened.blocks).toHaveLength(60)
+      expect(opened.items).toHaveLength(60)
       expect(opened.olderCursor).not.toBeNull()
       const older = yield* session.loadOlder(SESSION, opened.olderCursor ?? '')
-      expect(older.blocks.map((block) => block.kind === 'user' && block.text)).toEqual(
+      expect(older.items.map((item) => item.kind === 'user' && item.text)).toEqual(
         Array.from({ length: 10 }, (_, i) => `Line ${i}`),
       )
       expect(older.cursor).toBeNull()
@@ -523,32 +667,40 @@ describe('OpenCodeAdapter', () => {
   )
 })
 
-describe('OpenCode error sentences', () => {
+describe('OpenCode errors', () => {
   // The shapes the SDK's `throwOnError` and fetch produce (see the SDK's error-interceptor).
   const rejection = (cause: unknown, message = 'opencode server failed') => new Error(message, { cause })
 
-  it('reads the error body the SDK attaches, and falls back on anything else', () => {
-    const cases: Array<[unknown, string]> = [
+  it('keeps what the server said for the log, and gives the page a reason only it words', () => {
+    const cases: Array<[unknown, string, string | undefined]> = [
       [
         rejection({ status: 404, body: { name: 'NotFoundError', data: { message: 'Session not found: ses_1' } } }),
-        'OpenCode could not find that document.',
+        'Session not found: ses_1',
+        'document_missing',
       ],
       [
         rejection({ status: 400, body: { name: 'BadRequest', data: { message: ' Model is not set up. ' } } }),
         'Model is not set up.',
+        undefined,
       ],
-      [rejection({ status: 500, body: { message: 'Server broke.' } }), 'Server broke.'],
-      [rejection({ status: 500, body: { data: { message: 42 } } }), 'OpenCode did not accept that request.'],
-      [rejection({ status: undefined, body: undefined }), 'OpenCode did not accept that request.'],
+      [rejection({ status: 500, body: { message: 'Server broke.' } }), 'Server broke.', undefined],
+      [
+        rejection({ status: 500, body: { data: { message: 42 } } }),
+        'OpenCode did not accept that request (HTTP 500).',
+        undefined,
+      ],
       [
         rejection(Object.assign(new Error('connect'), { code: 'ECONNREFUSED' }), 'request failed'),
         'OpenCode is not responding.',
+        undefined,
       ],
-      [rejection(undefined, 'fetch failed'), 'OpenCode is not responding.'],
-      [rejection(undefined, 'Something else.'), 'Something else.'],
-      ['not an error', 'OpenCode did not accept that request.'],
+      [rejection(undefined, 'fetch failed'), 'OpenCode is not responding.', undefined],
+      [rejection(undefined, 'Something else.'), 'Something else.', undefined],
+      ['not an error', 'OpenCode did not accept that request.', undefined],
     ]
-    expect(cases.map(([cause]) => OpenCodeAdapter.errorDetail(cause))).toEqual(cases.map(([, sentence]) => sentence))
+    const errors = cases.map(([cause]) => OpenCodeAdapter.requestError('send', cause))
+    expect(errors.filter((error) => error.reason === undefined)).toHaveLength(7)
+    expect(errors).toMatchObject(cases.map(([, detail, reason]) => ({ detail, ...(reason ? { reason } : {}) })))
   })
 
   it("classes a model provider's error, and keeps its readable text for the log", () => {

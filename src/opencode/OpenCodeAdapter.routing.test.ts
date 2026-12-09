@@ -3,10 +3,7 @@ import * as Effect from 'effect/Effect'
 import * as Stream from 'effect/Stream'
 import * as TestClock from 'effect/testing/TestClock'
 
-import type {
-  LegacyAdapterEvent as AdapterEvent,
-  LegacyProviderSession as ProviderSession,
-} from '../provider/legacyEvents'
+import type { AdapterEvent, ProviderSession } from '../provider/ProviderAdapter'
 import {
   agentMessage,
   makeFakeOpenCode,
@@ -58,11 +55,23 @@ const open = (options: FakeOpenCodeOptions = {}) =>
     return { fake, session, events }
   })
 
+let turns = 0
+/** Sends `text` as a new turn and returns its id. */
 const send = (session: ProviderSession, text: string) =>
-  session.send(SESSION, { text, images: [], skill: null, clientId: session.messageId() }, SETTINGS)
+  Effect.gen(function* () {
+    const turnId = `turn-${(turns += 1)}`
+    yield* session.send(SESSION, turnId, { text, images: [], skill: null, clientId: session.messageId() }, SETTINGS)
+    return turnId
+  })
 
+const requests = (events: ReadonlyArray<AdapterEvent>) =>
+  events.flatMap((event) => (event.type === 'item.upserted' && event.item.kind === 'request' ? [event] : []))
+/** Requests shown waiting on the person. */
 const approvals = (events: ReadonlyArray<AdapterEvent>) =>
-  events.flatMap((event) => (event.type === 'block' && event.block.kind === 'approval' ? [event] : []))
+  requests(events).filter((event) => event.item.kind === 'request' && event.item.status === 'pending')
+/** Requests shown answered (here or in another client). */
+const resolutions = (events: ReadonlyArray<AdapterEvent>) =>
+  requests(events).filter((event) => event.item.kind === 'request' && event.item.status !== 'pending')
 
 const permission = (id: string, sessionID = SESSION) => ({
   id,
@@ -81,9 +90,7 @@ describe('OpenCodeAdapter subagent routing', () => {
       const { fake, session } = yield* open(WITH_CHILDREN)
       fake.permissions.push(permission('per_grandchild', GRANDCHILD))
       const opened = yield* session.openThread(SESSION)
-      expect(opened.blocks.filter((block) => block.kind === 'approval')).toMatchObject([
-        { id: 'approval-per_grandchild' },
-      ])
+      expect(opened.items.filter((item) => item.kind === 'request')).toMatchObject([{ id: 'approval-per_grandchild' }])
     }),
   )
 
@@ -101,11 +108,10 @@ describe('OpenCodeAdapter subagent routing', () => {
       const lookups = () => fake.requests.filter((request) => request.path.startsWith('/session/ses_')).length
       const before = lookups()
       fake.push({ id: 'evt_r', type: 'permission.replied', properties: replied('per_live', CHILD) })
-      yield* until(() => events.some((event) => event.type === 'resolved'))
-      expect(events.find((event) => event.type === 'resolved')).toMatchObject({
+      yield* until(() => resolutions(events).length === 1)
+      expect(resolutions(events)[0]).toMatchObject({
         threadId: SESSION,
-        blockId: 'approval-per_live',
-        resolved: 'accepted',
+        item: { id: 'approval-per_live', status: 'accepted' },
       })
       fake.permissions.push(permission('per_again', CHILD))
       fake.push({ id: 'evt_p2', type: 'permission.asked', properties: permission('per_again', CHILD) })
@@ -143,7 +149,7 @@ describe('OpenCodeAdapter subagent routing', () => {
       fake.sessions.push(child)
       yield* TestClock.adjust('200 millis')
       yield* until(() => approvals(events).length === 1)
-      expect(approvals(events)[0]).toMatchObject({ threadId: SESSION, block: { id: 'approval-per_early' } })
+      expect(approvals(events)[0]).toMatchObject({ threadId: SESSION, item: { id: 'approval-per_early' } })
     }),
   )
 
@@ -162,8 +168,7 @@ describe('OpenCodeAdapter subagent routing', () => {
       fake.sessions.push(child)
       yield* TestClock.adjust('10 seconds')
       yield* settle
-      expect(approvals(events)).toEqual([])
-      expect(events.filter((event) => event.type === 'resolved')).toEqual([])
+      expect(requests(events)).toEqual([])
       expect(gets()).toBe(1)
     }),
   )
@@ -188,8 +193,7 @@ describe('OpenCodeAdapter subagent routing', () => {
       yield* TestClock.adjust('200 millis')
       yield* until(() => lookups === 2)
       yield* settle
-      expect(approvals(opened.events)).toEqual([])
-      expect(opened.events.filter((event) => event.type === 'resolved')).toEqual([])
+      expect(requests(opened.events)).toEqual([])
     }),
   )
 
@@ -197,11 +201,11 @@ describe('OpenCodeAdapter subagent routing', () => {
     Effect.gen(function* () {
       const { fake, session, events } = yield* open(WITH_CHILDREN)
       yield* session.openThread(SESSION)
-      yield* send(session, 'Delegate it')
-      yield* until(() => events.some((event) => event.type === 'turnStarted'))
+      const turnId = yield* send(session, 'Delegate it')
+      yield* until(() => events.some((event) => event.type === 'turn.started'))
       fake.status[CHILD] = { type: 'busy' }
       fake.status[GRANDCHILD] = { type: 'busy' }
-      yield* session.interrupt(SESSION)
+      yield* session.interrupt(SESSION, turnId)
       const aborted = fake.requests.filter((request) => request.method === 'POST' && request.path.endsWith('/abort'))
       expect(aborted.map((request) => request.path)).toEqual([
         `/session/${SESSION}/abort`,
@@ -224,7 +228,9 @@ describe('OpenCodeAdapter subagent routing', () => {
       const opened = yield* open({ ...WITH_CHILDREN, hold })
       fake = opened.fake
       yield* opened.session.openThread(SESSION)
-      yield* opened.session.interrupt(SESSION)
+      const turnId = yield* send(opened.session, 'Delegate it')
+      yield* until(() => opened.events.some((event) => event.type === 'turn.started'))
+      yield* opened.session.interrupt(SESSION, turnId)
       expect(fake.requests.filter((request) => request.path === `/session/${CHILD}/abort`)).toHaveLength(1)
     }),
   )
