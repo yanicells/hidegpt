@@ -43,6 +43,12 @@ export interface TurnTracker {
    * response arriving first: a closed turn's start notification that beats its response gives
    * the next turn the wrong id until that turn's own response corrects it; the id it displaces
    * is then remembered as ended (and stopped, when its send was given up).
+   *
+   * The same window, stated plainly: the late start of a given-up send that arrives while the
+   * next send is still starting borrows the next turn's id. Until the next start response
+   * lands, that late turn's events show under the next turn, and a Stop pressed then targets
+   * it. Nothing here can tell the two apart before that response; T3's `CodexAdapterV2` has the
+   * same window.
    */
   readonly started: (threadId: string, nativeTurnId: string | null, turnId?: TurnId) => Effect.Effect<void>
   /**
