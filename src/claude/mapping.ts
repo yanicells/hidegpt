@@ -8,20 +8,32 @@ import type {
   SDKSessionInfo,
   SessionMessage,
   SlashCommand,
+  TerminalReason,
 } from '@anthropic-ai/claude-agent-sdk'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 
-import type { Failure, FailureClass, ToolKind } from '../provider/events'
+import type {
+  AssistantItem,
+  Failure,
+  FailureClass,
+  Item,
+  NoticeItem,
+  RequestItem,
+  ToolItem,
+  ToolKind,
+  TurnStatus,
+  UserItem,
+} from '../provider/events'
+import { UNTITLED_DOCUMENT } from '../main/session/present'
 import { failureOf } from '../provider/failure'
-import { requestTitle, toolTitle } from '../provider/toolTitles'
-import type { ApprovalBlock, Block, CalloutBlock, DocSummary, ModelOption, Skill, UserBlock } from '../shared/model'
+import type { DocSummary, ModelOption, Skill } from '../shared/model'
 
 /**
- * Pure mapping from the Claude Agent SDK's types to HideGPT's domain model:
- * saved transcripts and live frames to blocks, sessions to documents, models
- * and slash commands to the toolbar's menus. Thinking and subagent traffic
- * never reach the page.
+ * Pure mapping from the Claude Agent SDK's types to the canonical contract
+ * (`src/provider/events.ts`): saved transcripts and live frames to items,
+ * results to turn outcomes, sessions to documents, models and slash commands to
+ * the toolbar's menus. Thinking and subagent traffic never reach the page.
  */
 
 /**
@@ -86,7 +98,7 @@ const decodeMessage = (value: unknown) => {
  * Claude Code writes its own notices (a usage limit, "Please run /login", an API
  * error) as assistant messages from this model. They are never document text.
  */
-const SYNTHETIC_MODEL = '<synthetic>'
+export const SYNTHETIC_MODEL = '<synthetic>'
 
 /** Each block of `content` that has a type; one malformed block never hides the rest. */
 const blocksOf = (content: ReadonlyArray<unknown>): ContentBlock[] => content.flatMap((part) => decodeBlock(part) ?? [])
@@ -106,18 +118,21 @@ const INJECTED = /^(Base directory for this skill:|<system-reminder>|<local-comm
  */
 export const sessionName = (info: SDKSessionInfo): string | null => info.customTitle || null
 
+/** A prompt's first line: a session started in the terminal can open with a long, pasted prompt. */
+const firstLine = (text: string | undefined) => text?.trim().split('\n')[0]?.trim() ?? ''
+
 export function toDoc(info: SDKSessionInfo): DocSummary {
   return {
     id: info.sessionId,
     name: sessionName(info),
-    preview: info.firstPrompt || info.summary || 'Untitled document',
+    preview: firstLine(info.firstPrompt) || firstLine(info.summary) || UNTITLED_DOCUMENT,
     updatedAt: Math.floor(info.lastModified / 1000),
     cwd: info.cwd ?? '',
     projectId: null,
   }
 }
 
-export const sessionTitle = (info: SDKSessionInfo | undefined) => (info && sessionName(info)) || 'Untitled document'
+export const sessionTitle = (info: SDKSessionInfo | undefined) => (info && sessionName(info)) || UNTITLED_DOCUMENT
 
 export function toModels(models: ReadonlyArray<ModelInfo>): ModelOption[] {
   return models.map((model) => {
@@ -236,38 +251,42 @@ function resultText(content: unknown): string {
     .join('\n')
 }
 
-/** A tool call on the page: its callout, and the kind and name that decide how it finishes. */
-type ToolCall = { readonly block: CalloutBlock; readonly kind: ToolKind; readonly name: string }
-
-/** A running tool's callout, or null for a tool the page does not show. */
-function toolCall(part: ContentBlock): ToolCall | null {
-  const name = part.name ?? ''
-  const kind = toolKind(name)
-  if (!kind) return null
-  const block: CalloutBlock = {
-    kind: 'callout',
-    id: part.id ?? '',
-    title: toolTitle(kind, 'running', name),
-    body: toolBody(kind, part.input),
-  }
-  return { block, kind, name }
+/** The connected app and tool of Claude's `mcp__server__tool` name, raw: `present.ts` shows only their neutral parts. */
+function appAndTool(name: string): { readonly app: string; readonly tool: string } {
+  const match = /^mcp__(.+?)__(.+)$/.exec(name)
+  return { app: match?.[1] ?? '', tool: match?.[2] ?? '' }
 }
 
 /**
- * The callout once its tool finished, with the output under the command. A
- * subtask's output is its whole report (with Claude Code's own continuation
- * notes), so it keeps only its description. A failed tool says so in Docs'
- * words and never shows its error text.
+ * A running tool's row, or null for a tool the page does not show. A connected
+ * app's call keeps its app and tool names as `subject` and `name`, and the
+ * glimpse of its input as the start of its output.
  */
-function finishedCallout({ block, kind, name }: ToolCall, result: ContentBlock): CalloutBlock {
-  if (result.is_error) return { ...block, title: toolTitle(kind, 'failed', name) }
-  const output = kind === 'subagent' ? '' : resultText(result.content).trim().slice(0, 2000)
-  const title = toolTitle(kind, 'completed', name)
-  return { ...block, title, body: output ? `${block.body}\n${output}` : block.body }
+function toolItem(part: ContentBlock): ToolItem | null {
+  const name = part.name ?? ''
+  const kind = toolKind(name)
+  if (!kind) return null
+  const body = toolBody(kind, part.input)
+  const row = { kind: 'tool', id: part.id ?? '', tool: kind, status: 'running' } as const
+  if (kind !== 'mcp_tool') return { ...row, subject: body || null, output: '' }
+  const { app, tool } = appAndTool(name)
+  return { ...row, subject: app, name: tool, output: body }
+}
+
+/**
+ * The row once its tool finished, with what it printed. A subtask's output is
+ * its whole report (with Claude Code's own continuation notes), so it keeps
+ * only its description. A failed tool never shows its error text.
+ */
+function finishedTool(item: ToolItem, result: ContentBlock): ToolItem {
+  if (result.is_error) return { ...item, status: 'failed' }
+  const printed = item.tool === 'subagent' ? '' : resultText(result.content).trim().slice(0, 2000)
+  const output = item.output && printed ? `${item.output}\n${printed}` : item.output || printed
+  return { ...item, status: 'completed', output }
 }
 
 /** A person's turn: typed text, pasted images, and any skill invoked with /name. */
-function userTurn(id: string, parts: ReadonlyArray<ContentBlock>): UserBlock | null {
+function userTurn(id: string, parts: ReadonlyArray<ContentBlock>): UserItem | null {
   const text: string[] = []
   const images: string[] = []
   const skills: string[] = []
@@ -289,25 +308,27 @@ function userTurn(id: string, parts: ReadonlyArray<ContentBlock>): UserBlock | n
   return { kind: 'user', id, text: joined, ...(images.length ? { images } : {}), ...(skills.length ? { skills } : {}) }
 }
 
+const answer = (id: string, text: string): AssistantItem => ({ kind: 'assistant', id, text, phase: 'final' })
+
 /** Rebuilds a document from a saved transcript. */
-export function blocksFromSessionMessages(messages: ReadonlyArray<SessionMessage>): Block[] {
-  const blocks: Block[] = []
+export function itemsFromSessionMessages(messages: ReadonlyArray<SessionMessage>): Item[] {
+  const items: Item[] = []
   const index = new Map<string, number>()
-  const calls = new Map<string, ToolCall>()
-  const put = (block: Block) => {
-    const at = index.get(block.id)
+  const tools = new Map<string, ToolItem>()
+  const put = (item: Item) => {
+    const at = index.get(item.id)
     if (at === undefined) {
-      index.set(block.id, blocks.length)
-      blocks.push(block)
-    } else blocks[at] = block
+      index.set(item.id, items.length)
+      items.push(item)
+    } else items[at] = item
   }
   for (const message of messages) {
     if (message.parent_tool_use_id) continue
     const parts = partsOf(message.message)
     if (message.type === 'user') {
       for (const part of parts) {
-        const call = part.type === 'tool_result' && part.tool_use_id ? calls.get(part.tool_use_id) : undefined
-        if (call) put(finishedCallout(call, part))
+        const tool = part.type === 'tool_result' && part.tool_use_id ? tools.get(part.tool_use_id) : undefined
+        if (tool) put(finishedTool(tool, part))
       }
       const turn = userTurn(message.uuid, parts)
       if (turn) put(turn)
@@ -318,52 +339,66 @@ export function blocksFromSessionMessages(messages: ReadonlyArray<SessionMessage
     if (decoded.model === SYNTHETIC_MODEL) continue
     const id = decoded.id ?? message.uuid
     for (const part of parts) {
-      const call = part.type === 'tool_use' && part.id ? toolCall(part) : null
-      if (call) {
-        calls.set(call.block.id, call)
-        put(call.block)
+      const tool = part.type === 'tool_use' && part.id ? toolItem(part) : null
+      if (tool) {
+        tools.set(tool.id, tool)
+        put(tool)
       }
       if (part.type === 'text' && part.text) {
         const at = index.get(id)
-        const current = at === undefined ? undefined : blocks[at]
-        put(
-          current?.kind === 'agent'
-            ? { ...current, text: `${current.text}\n\n${part.text}` }
-            : { kind: 'agent', id, text: part.text },
-        )
+        const current = at === undefined ? undefined : items[at]
+        put(current?.kind === 'assistant' ? answer(id, `${current.text}\n\n${part.text}`) : answer(id, part.text))
       }
     }
   }
-  return blocks
+  return items
 }
 
-/** Live-stream bookkeeping for one query. */
+/** Live-stream bookkeeping for one Claude Code process. */
 export type StreamState = {
   /** The assistant message the next text delta belongs to. */
   messageId: string | null
   /** Messages whose text arrived as deltas, so the final frame is not drawn twice. */
   readonly streamed: Set<string>
   readonly texts: Map<string, string>
-  readonly callouts: Map<string, ToolCall>
+  readonly tools: Map<string, ToolItem>
   /** The error of the turn's last Claude Code notice, which classes the turn's failure. */
   notice: SDKAssistantMessageError | null
+  /** When the usage limit Claude Code reported hitting this turn resets, epoch ms. */
+  resetAt: number | null
+  /** Usage limits already warned about, so each warns once per process. */
+  readonly warned: Set<string>
 }
 
 export const emptyStreamState = (): StreamState => ({
   messageId: null,
   streamed: new Set(),
   texts: new Map(),
-  callouts: new Map(),
+  tools: new Map(),
   notice: null,
+  resetAt: null,
+  warned: new Set(),
 })
 
-/** What one SDK frame changes on the page; the adapter adds the thread id. */
+/** What one SDK frame changes: an item, streamed text, or a background task starting or ending. */
 export type Emission =
-  | { readonly type: 'block'; readonly block: Block }
-  | { readonly type: 'text'; readonly blockId: string; readonly delta: string }
-  | { readonly type: 'result'; readonly failure: Failure | undefined }
+  | { readonly type: 'item'; readonly item: Item }
+  | { readonly type: 'delta'; readonly itemId: string; readonly delta: string; readonly create: AssistantItem }
+  | { readonly type: 'task'; readonly taskId: string; readonly running: boolean }
 
-/** Folds one live SDK frame into page changes. */
+const notice = (id: string, kind: NoticeItem['notice']): Emission => ({
+  type: 'item',
+  // Claude Code's own words (a retry's error, a limit's type) never show: the notice says it in Docs' words.
+  item: { kind: 'notice', id: `notice-${id}`, notice: kind, detail: null },
+})
+
+/**
+ * Folds one live SDK frame (any but `result`, which ends a turn) into changes. Subagent
+ * traffic and Claude Code's own notices never reach the page. Retry, compaction and usage
+ * warnings follow T3 Code (apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts,
+ * `api_retry`, `compact_boundary` and `rate_limit_event`) at commit 5c6f2f12.
+ * Copyright (c) 2026 T3 Tools Inc. MIT License; see THIRD_PARTY_NOTICES.md.
+ */
 export function readMessage(state: StreamState, message: SDKMessage): Emission[] {
   if ('parent_tool_use_id' in message && message.parent_tool_use_id) return []
   switch (message.type) {
@@ -392,17 +427,17 @@ export function readMessage(state: StreamState, message: SDKMessage): Emission[]
       }
       const out: Emission[] = []
       for (const part of partsOf(message.message)) {
-        const call = part.type === 'tool_use' && part.id ? toolCall(part) : null
-        if (call) {
-          state.callouts.set(call.block.id, call)
-          out.push({ type: 'block', block: call.block })
+        const tool = part.type === 'tool_use' && part.id ? toolItem(part) : null
+        if (tool) {
+          state.tools.set(tool.id, tool)
+          out.push({ type: 'item', item: tool })
         }
         // With partial messages on, the deltas already drew this text.
         if (part.type === 'text' && part.text && !state.streamed.has(id)) {
           const previous = state.texts.get(id)
           const text = previous ? `${previous}\n\n${part.text}` : part.text
           state.texts.set(id, text)
-          out.push({ type: 'block', block: { kind: 'agent', id, text } })
+          out.push({ type: 'item', item: answer(id, text) })
         }
       }
       return out
@@ -410,21 +445,38 @@ export function readMessage(state: StreamState, message: SDKMessage): Emission[]
     case 'user': {
       const out: Emission[] = []
       for (const part of partsOf(message.message)) {
-        const call = part.type === 'tool_result' && part.tool_use_id ? state.callouts.get(part.tool_use_id) : undefined
-        if (!call) continue
-        state.callouts.delete(call.block.id)
-        out.push({ type: 'block', block: finishedCallout(call, part) })
+        const tool = part.type === 'tool_result' && part.tool_use_id ? state.tools.get(part.tool_use_id) : undefined
+        if (!tool) continue
+        state.tools.delete(tool.id)
+        out.push({ type: 'item', item: finishedTool(tool, part) })
       }
       return out
     }
-    case 'result': {
-      const failure = resultError(message, state.notice)
-      state.messageId = null
-      state.streamed.clear()
-      state.texts.clear()
-      state.notice = null
-      return [{ type: 'result', failure }]
+    case 'rate_limit_event': {
+      const info = message.rate_limit_info
+      if (info.status === 'rejected') {
+        // `resetsAt` is in seconds.
+        if (typeof info.resetsAt === 'number') state.resetAt = info.resetsAt * 1000
+        return []
+      }
+      const limit = info.rateLimitType ?? 'usage'
+      if (info.status !== 'allowed_warning' || state.warned.has(limit)) return []
+      state.warned.add(limit)
+      return [notice(message.uuid, 'warning')]
     }
+    case 'system':
+      switch (message.subtype) {
+        case 'api_retry':
+          return [notice(message.uuid, 'retrying')]
+        case 'compact_boundary':
+          return [notice(message.uuid, 'compacted')]
+        case 'task_started':
+          return [{ type: 'task', taskId: message.task_id, running: true }]
+        case 'task_notification':
+          return [{ type: 'task', taskId: message.task_id, running: false }]
+        default:
+          return []
+      }
     default:
       return []
   }
@@ -432,8 +484,14 @@ export function readMessage(state: StreamState, message: SDKMessage): Emission[]
 
 function append(state: StreamState, id: string, delta: string): Emission {
   state.texts.set(id, (state.texts.get(id) ?? '') + delta)
-  return { type: 'text', blockId: id, delta }
+  return { type: 'delta', itemId: id, delta, create: answer(id, '') }
 }
+
+// Turn status, failure class and foreign results are adapted from T3 Code
+// (https://github.com/pingdotgg/t3code), apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts
+// (`terminalStatusFromResult`, `terminalResultError`, `isClaudeResultForOtherTurn`,
+// `isClaudeEmptyTaskNotificationSuccess`) at commit 5c6f2f12.
+// Copyright (c) 2026 T3 Tools Inc. MIT License; see THIRD_PARTY_NOTICES.md.
 
 const AUTH_ERRORS = new Set<SDKAssistantMessageError>([
   'authentication_failed',
@@ -445,20 +503,20 @@ const AUTH_ERRORS = new Set<SDKAssistantMessageError>([
 ])
 const PROVIDER_ERRORS = new Set<SDKAssistantMessageError>(['overloaded', 'server_error'])
 const VALIDATION_ERRORS = new Set<SDKAssistantMessageError>(['invalid_request', 'model_not_found', 'max_output_tokens'])
-
-/** The failure class from the turn's notice, the API status and the terminal reason. */
-function classOf(message: SDKResultMessage, notice: SDKAssistantMessageError | null): FailureClass {
-  const status = message.subtype === 'success' ? (message.api_error_status ?? undefined) : undefined
-  const reason = message.terminal_reason
-  if (notice === 'rate_limit' || status === 429 || message.subtype === 'error_max_budget_usd') return 'usage_limit'
-  if ((notice && AUTH_ERRORS.has(notice)) || status === 401 || status === 403) return 'auth'
-  if ((notice && PROVIDER_ERRORS.has(notice)) || (status !== undefined && status >= 500)) return 'provider_error'
-  if (reason === 'api_error' || reason === 'model_error') return 'provider_error'
-  // Without rate-limit evidence (above), `blocking_limit` means the context is full.
-  if (notice && VALIDATION_ERRORS.has(notice)) return 'validation_error'
-  if (reason === 'prompt_too_long' || reason === 'image_error' || reason === 'blocking_limit') return 'validation_error'
-  return 'unknown'
-}
+/** Terminal reasons that fail a turn even when Claude Code calls its result a success. */
+const FAILING_REASONS = new Set<TerminalReason>([
+  'api_error',
+  'malformed_tool_use_exhausted',
+  'budget_exhausted',
+  'structured_output_retry_exhausted',
+  'tool_deferred_unavailable',
+  'turn_setup_failed',
+  'blocking_limit',
+  'rapid_refill_breaker',
+  'prompt_too_long',
+  'image_error',
+  'model_error',
+])
 
 /** The error text without Claude Code's internal telemetry lines. */
 const withoutDiagnostics = (texts: ReadonlyArray<string>) =>
@@ -468,44 +526,113 @@ const withoutDiagnostics = (texts: ReadonlyArray<string>) =>
     .join('\n')
     .trim()
 
-/**
- * Why a turn failed, or nothing when it finished or was stopped on purpose (the
- * SDK reports aborts as errors or as `success`). The provider's text is only the
- * failure's `detail` (redacted and bounded), for the log; the page shows the class's own sentence.
- * `notice` is the error of a Claude Code notice seen during the turn.
- * Adapted from T3 Code (apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts, terminalStatusFromResult
- * and resultUserFacingError) at commit 5c6f2f12.
- * Copyright (c) 2026 T3 Tools Inc. MIT License; see THIRD_PARTY_NOTICES.md.
- */
-export function resultError(
-  message: SDKResultMessage,
-  notice: SDKAssistantMessageError | null = null,
-): Failure | undefined {
-  if (message.terminal_reason === 'aborted_tools' || message.terminal_reason === 'aborted_streaming') return undefined
-  if (message.subtype === 'success') {
-    return message.is_error ? failureOf(classOf(message, notice), withoutDiagnostics([message.result])) : undefined
+const apiStatus = (message: SDKResultMessage) =>
+  message.subtype === 'success' ? (message.api_error_status ?? undefined) : undefined
+
+/** How the turn ended. The SDK reports aborts as errors or as `success`, and API failures as `success` too. */
+function terminalStatus(message: SDKResultMessage): TurnStatus {
+  if (message.terminal_reason === 'aborted_tools' || message.terminal_reason === 'aborted_streaming') {
+    return 'interrupted'
   }
-  const text = withoutDiagnostics(message.errors)
-  if (/interrupt|cancel/i.test(text)) return undefined
-  return failureOf(classOf(message, notice), text || message.subtype)
+  if (message.subtype === 'success') {
+    const status = apiStatus(message)
+    const failing = message.terminal_reason !== undefined && FAILING_REASONS.has(message.terminal_reason)
+    return message.is_error || status === 429 || status === 529 || failing ? 'failed' : 'completed'
+  }
+  return /interrupt|cancel/i.test(withoutDiagnostics(message.errors)) ? 'interrupted' : 'failed'
 }
 
-export const permissionBlockId = (toolUseId: string) => `approval-${toolUseId}`
+/** The failure class from the turn's notice, the API status and the terminal reason (PAR-B item 5). */
+function classOf(message: SDKResultMessage, state: StreamState): FailureClass {
+  const { notice } = state
+  const status = apiStatus(message)
+  const reason = message.terminal_reason
+  // `blocking_limit` is a usage limit only with rate-limit evidence; otherwise the context is full.
+  const limited = notice === 'rate_limit' || state.resetAt !== null
+  // A sign-in failure wins over rate-limit evidence: signing in again is what helps (T3-C:10809-10812).
+  if ((notice && AUTH_ERRORS.has(notice)) || status === 401 || status === 403) return 'auth'
+  if (limited || status === 429 || message.subtype === 'error_max_budget_usd') return 'usage_limit'
+  if ((notice && PROVIDER_ERRORS.has(notice)) || (status !== undefined && status >= 500)) return 'provider_error'
+  if (reason === 'api_error' || reason === 'model_error') return 'provider_error'
+  if (notice && VALIDATION_ERRORS.has(notice)) return 'validation_error'
+  if (reason === 'prompt_too_long' || reason === 'image_error' || reason === 'blocking_limit') return 'validation_error'
+  return 'unknown'
+}
+
+/** How a `result` ends its turn. The provider's text is only the failure's `detail`, for the log. */
+export type ResultOutcome = { readonly status: TurnStatus; readonly failure: Failure | null }
+
+/** Ends the turn's bookkeeping and says how the turn ended. */
+export function resultOutcome(state: StreamState, message: SDKResultMessage): ResultOutcome {
+  const status = terminalStatus(message)
+  let failure: Failure | null = null
+  if (status === 'failed') {
+    const text =
+      message.subtype === 'success' ? withoutDiagnostics([message.result]) : withoutDiagnostics(message.errors)
+    const failureClass = classOf(message, state)
+    failure = {
+      ...failureOf(failureClass, text || message.subtype),
+      resetAt: failureClass === 'usage_limit' ? state.resetAt : null,
+    }
+  }
+  state.messageId = null
+  state.streamed.clear()
+  state.texts.clear()
+  state.notice = null
+  state.resetAt = null
+  return { status, failure }
+}
+
+/** The prompt uuids a frame says it answers. */
+function echoedPrompts(message: SDKResultMessage): ReadonlyArray<string> {
+  const record = message as { readonly user_message_uuids?: unknown; readonly user_message_uuid?: unknown }
+  if (Array.isArray(record.user_message_uuids)) {
+    return record.user_message_uuids.filter((uuid): uuid is string => typeof uuid === 'string')
+  }
+  return typeof record.user_message_uuid === 'string' ? [record.user_message_uuid] : []
+}
 
 /**
- * A tool Claude wants to run, as a suggestion card asking by the tool's kind
- * (never its name, or the SDK's `title` and `displayName`, which can name the
- * vendor or another product). The plan tool's card shows the whole plan, since
- * that is what the person approves.
+ * A `result` that ends no turn of the person's: one that names prompts other than the open
+ * turn's, or a background task's bookkeeping (a task-notification origin with no turns run).
+ * `prompt` is the open turn's prompt uuid, or null for a turn Claude Code started itself.
  */
-export function permissionBlock(id: string, tool: string, input: Record<string, unknown>): ApprovalBlock {
-  const card = { kind: 'approval', id, suggestion: 'add', fields: [], questions: [], resolved: null } as const
+export function isForeignResult(message: SDKResultMessage, prompt: string | null): boolean {
+  const echoed = echoedPrompts(message)
+  if (echoed.length > 0 && prompt !== null) return !echoed.includes(prompt)
+  return (
+    message.origin?.kind === 'task-notification' &&
+    message.subtype === 'success' &&
+    !message.is_error &&
+    message.num_turns === 0 &&
+    message.result.length === 0 &&
+    terminalStatus(message) === 'completed'
+  )
+}
+
+export const requestId = (toolUseId: string) => `approval-${toolUseId}`
+
+/**
+ * A tool Claude wants to run, as a request asking by the tool's kind (never its
+ * name, or the SDK's `title`, `displayName` and `description`, which can name
+ * the vendor or another product). Its subject is the same one field a row shows,
+ * so a subtask's card shows its description, never its brief. The plan tool asks
+ * about the whole plan, since that is what the person approves.
+ */
+export function permissionRequest(id: string, tool: string, input: Record<string, unknown>): RequestItem {
+  const card = { kind: 'request', id, status: 'pending', detail: '', fields: [], questions: [] } as const
   if (tool === 'ExitPlanMode') {
-    return { ...card, title: 'Review the plan?', body: typeof input.plan === 'string' ? input.plan : '' }
+    return { ...card, request: 'plan', subject: typeof input.plan === 'string' ? input.plan : null }
   }
-  // The same one field a callout shows, so a subtask's card shows its description, never its brief.
   const kind = toolKind(tool) ?? 'other'
-  return { ...card, title: requestTitle(kind, tool), body: clip(toolBody(kind, input)) }
+  const app = kind === 'mcp_tool' ? appAndTool(tool).app : ''
+  return {
+    ...card,
+    request: 'tool_access',
+    tool: kind,
+    ...(app ? { app } : {}),
+    subject: clip(toolBody(kind, input)) || null,
+  }
 }
 
 export type AskedQuestion = {
@@ -541,22 +668,22 @@ export function askedQuestions(input: Record<string, unknown>): AskedQuestion[] 
 
 export const questionId = (index: number) => `q${index}`
 
-export function questionBlock(id: string, questions: ReadonlyArray<AskedQuestion>): ApprovalBlock {
+/** An `AskUserQuestion` call as a request; Claude adds its own "Other" choice, so free text is always allowed. */
+export function questionRequest(id: string, questions: ReadonlyArray<AskedQuestion>): RequestItem {
   return {
-    kind: 'approval',
+    kind: 'request',
     id,
-    suggestion: 'question',
-    title: 'Needs your reply',
-    body: questions.map((item) => item.question).join('\n') || 'Continue?',
+    request: 'user_input',
+    status: 'pending',
+    subject: null,
+    detail: '',
     fields: [],
-    // Claude adds its own "Other" choice, so free text is always allowed.
     questions: questions.map((item, index) => ({
       id: questionId(index),
       question: item.question || item.header,
       options: item.options.map((option) => option.label),
       allowText: true,
     })),
-    resolved: null,
   }
 }
 

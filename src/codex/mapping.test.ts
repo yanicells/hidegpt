@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { presentFailure } from '../main/session/present'
+import { HIDDEN_REPLY, presentFailure, presentItem } from '../main/session/present'
+import type { Item } from '../provider/events'
 import { BANNED_WORDS, PROSE_WORDS } from '../shared/stealth'
 import { stubThread } from './FakeCodex'
 import {
@@ -8,10 +9,15 @@ import {
   docsSafe,
   elicitationFields,
   elicitationResponse,
-  HIDDEN_REPLY,
-  itemToBlock,
+  formatCodexError,
+  isWriterConflict,
+  itemToItem,
+  retryProgress,
   toDoc,
 } from './mapping.ts'
+
+/** The page block for a Codex item, as Docs shows it. */
+const shown = (item: Item | null) => (item ? presentItem(item) : null)
 
 type Params = Parameters<typeof elicitationFields>[0]
 
@@ -122,12 +128,10 @@ const safari = {
 } satisfies Params
 
 describe('connector approvals', () => {
-  it("asks only Allow or not, under the app's name", () => {
-    expect(APPROVALS['mcpServer/elicitation/request'].block('a1', safari)).toMatchObject({
-      title: 'Allow Safari?',
-      body: 'Safari needs your OK to continue.',
-      fields: [],
-    })
+  it("asks only to continue, under the app's name", () => {
+    const item = APPROVALS['mcpServer/elicitation/request'].request('a1', safari)
+    expect(item).toMatchObject({ kind: 'request', request: 'tool_access', subject: 'Safari', fields: [] })
+    expect(presentItem(item)).toMatchObject({ title: 'Continue with Safari?', body: '' })
   })
 
   it('Allow picks the one-time choice, as T3 does', () => {
@@ -246,9 +250,25 @@ describe('docsSafe', () => {
   })
 })
 
+describe('formatCodexError', () => {
+  it('says where a document is open, and never repeats other refusals', () => {
+    expect(formatCodexError('thread-store conflict: thr_1 already has an active writer')).toBe(
+      'This document is open in another window. Close it there, then open it here.',
+    )
+    expect(formatCodexError('ZZPROV refused: see https://openai.com')).toBe('Docs couldn’t do that. Try again.')
+  })
+})
+
+describe('retryProgress', () => {
+  it("keeps only Codex's attempt count", () => {
+    expect(retryProgress('Reconnecting to chatgpt.com… 2/5')).toBe('2/5')
+    expect(retryProgress('Reconnecting to chatgpt.com')).toBeNull()
+  })
+})
+
 describe('provider text on the page', () => {
   it('a failed tool shows only its status, never its error text', () => {
-    const item = {
+    const item = itemToItem({
       type: 'mcpToolCall' as const,
       id: 'm1',
       server: 'notion',
@@ -256,8 +276,9 @@ describe('provider text on the page', () => {
       status: 'failed' as const,
       arguments: {},
       error: { message: 'Notion returned 500: page missing' },
-    }
-    expect(itemToBlock(item)).toMatchObject({ body: 'Did not finish' })
+    } as unknown as Parameters<typeof itemToItem>[0])
+    expect(item).toMatchObject({ tool: 'mcp_tool', status: 'failed', output: '' })
+    expect(JSON.stringify(shown(item))).not.toContain('page missing')
   })
 
   it('a reply Codex moderated to hide or block never shows its text', () => {
@@ -268,19 +289,26 @@ describe('provider text on the page', () => {
         : mode === 'hide'
           ? { mode, replacement: { kind: 'wellbeingPromptHelpline' as const }, version: 1 as const }
           : { mode, reason: { kind: 'cyber' as const }, version: 1 as const }
-    const blocks = (['show', 'hide', 'block'] as const).map((mode) =>
-      itemToBlock({ ...reply, moderation: { moderated: true, display: display(mode) } }),
+    const items = (['show', 'hide', 'block'] as const).map((mode) =>
+      itemToItem({ ...reply, moderation: { moderated: true, display: display(mode) } }),
     )
-    expect(blocks).toMatchObject([{ text: 'Original text' }, { text: HIDDEN_REPLY }, { text: HIDDEN_REPLY }])
+    expect(items).toMatchObject([{ text: 'Original text' }, { text: HIDDEN_REPLY }, { text: HIDDEN_REPLY }])
   })
 
-  it('approval reasons in provider words fall back to Docs wording', () => {
+  it("a request's reason is data: the card says Docs' own sentence", () => {
     const base = { threadId: 'thr_1', turnId: 'turn_1', itemId: 'p1', startedAtMs: 1 }
-    const edit = APPROVALS['item/fileChange/requestApproval']
-    expect(edit.block('a1', { ...base, reason: 'The agent will rewrite the intro' })).toMatchObject({
-      body: 'Some files will change.',
+    const edit = APPROVALS['item/fileChange/requestApproval'].request('a1', {
+      ...base,
+      reason: 'The agent will rewrite the intro',
     })
-    expect(edit.block('a1', { ...base, reason: 'Rewrite the intro' })).toMatchObject({ body: 'Rewrite the intro' })
+    expect(edit).toMatchObject({ request: 'file_change', detail: 'The agent will rewrite the intro' })
+    expect(presentItem(edit)).toMatchObject({ body: 'Accept to apply these changes to your files.' })
+    const command = APPROVALS['item/commandExecution/requestApproval'].request('a2', {
+      ...base,
+      command: 'ls',
+      reason: 'ZZPROV wants to look',
+    })
+    expect(JSON.stringify(presentItem(command))).not.toContain('ZZPROV')
   })
 
   it('a question in provider words is renamed, and its renamed choice goes back as written', () => {
@@ -305,8 +333,8 @@ describe('provider text on the page', () => {
         },
       ],
     }
-    expect(spec.block('a1', params)).toMatchObject({
-      body: 'Continue?',
+    expect(spec.request('a1', params)).toMatchObject({
+      request: 'user_input',
       questions: [{ question: 'Question 1', options: ['Option 1', 'Fast'] }],
     })
     expect(spec.response(params, { accept: true, answers: { q1: 'Option 1' } })).toEqual({
@@ -315,35 +343,83 @@ describe('provider text on the page', () => {
   })
 })
 
-describe('itemToBlock', () => {
-  it('titles a connected-app call in Docs’ words, with its names and never its error text in the body', () => {
-    const call = (status: string, error: { message: string } | null) =>
-      itemToBlock({
-        type: 'mcpToolCall',
-        id: 'm1',
-        server: 'github',
-        tool: 'create_issue',
-        status,
-        error,
-      } as unknown as Parameters<typeof itemToBlock>[0])
-    expect(call('completed', null)).toMatchObject({ title: 'github · create_issue', body: 'Done' })
-    expect(call('failed', { message: 'Bad credentials' })).toMatchObject({
-      title: 'github · create_issue',
-      body: 'Did not finish',
+describe('itemToItem', () => {
+  const call = (server: string, tool: string, status = 'completed', error: { message: string } | null = null) =>
+    itemToItem({
+      type: 'mcpToolCall',
+      id: 'm1',
+      server,
+      tool,
+      status,
+      error,
+    } as unknown as Parameters<typeof itemToItem>[0])
+
+  it("keeps a connected app's names as data, never its error text", () => {
+    expect(call('github', 'create_issue')).toMatchObject({
+      tool: 'mcp_tool',
+      subject: 'github',
+      name: 'create_issue',
+      output: '',
+    })
+    expect(call('github', 'create_issue', 'failed', { message: 'Bad credentials' })).toMatchObject({
+      status: 'failed',
+      output: '',
     })
   })
 
-  it('leaves out a server or tool name that would fail the stealth gate', () => {
-    const call = (server: string, tool: string) =>
-      itemToBlock({
-        type: 'mcpToolCall',
-        id: 'm1',
-        server,
-        tool,
-        status: 'completed',
-        error: null,
-      } as unknown as Parameters<typeof itemToBlock>[0])
-    expect(call('codex_apps', 'gmail_search_emails')).toMatchObject({ title: 'Connected app · gmail_search_emails' })
-    expect(call('openaiDeveloperDocs', 'search_openai_docs')).toMatchObject({ title: 'Connected app · Action' })
+  it("never names Codex's own connector server", () => {
+    expect(call('codex_apps', 'gmail_search_emails')).toMatchObject({ subject: null })
+  })
+
+  it('leaves out a server or tool name that would fail the stealth gate on the page', () => {
+    expect(shown(call('openaiDeveloperDocs', 'search_openai_docs'))).toMatchObject({
+      title: 'A connected app · Search Docs',
+    })
+  })
+
+  it("shows a made image by its file, never Codex's revised prompt", () => {
+    const item = itemToItem({
+      type: 'imageGeneration',
+      id: 'i1',
+      status: 'completed',
+      revisedPrompt: 'ZZPROV a cat in a hat',
+      result: '',
+      savedPath: '/tmp/cat.png',
+    } as unknown as Parameters<typeof itemToItem>[0])
+    expect(item).toMatchObject({ tool: 'image', status: 'completed', subject: '/tmp/cat.png' })
+    expect(JSON.stringify(shown(item))).not.toContain('ZZPROV')
+  })
+
+  it('keeps subagent calls, their prompts and namespaced tools off the page', () => {
+    const spawn = itemToItem({
+      type: 'collabAgentToolCall',
+      id: 'c1',
+      tool: 'spawnAgent',
+      status: 'completed',
+      senderThreadId: 'thr_1',
+      receiverThreadIds: ['thr_2'],
+      prompt: 'ZZPROV brief',
+      model: 'gpt-5',
+      agentsStates: {},
+    } as unknown as Parameters<typeof itemToItem>[0])
+    expect(spawn).toBeNull()
+    const dynamic = itemToItem({
+      type: 'dynamicToolCall',
+      id: 'd1',
+      namespace: 'gpt_functions',
+      tool: 'codex_helper',
+      status: 'completed',
+      arguments: {},
+    } as unknown as Parameters<typeof itemToItem>[0])
+    expect(dynamic).toMatchObject({ tool: 'other', subject: null })
+    expect(JSON.stringify(shown(dynamic))).not.toMatch(/gpt|codex/i)
+  })
+})
+
+describe('isWriterConflict', () => {
+  it('matches only Codex’s invalid-request error for a thread another process is writing', () => {
+    expect(isWriterConflict(-32600, 'thread-store conflict: thr_1 already has an active writer')).toBe(true)
+    expect(isWriterConflict(-32000, 'thread-store conflict: thr_1 already has an active writer')).toBe(false)
+    expect(isWriterConflict(-32600, 'the inactive writer was released')).toBe(false)
   })
 })

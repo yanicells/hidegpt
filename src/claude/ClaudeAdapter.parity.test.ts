@@ -3,10 +3,12 @@ import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
 import * as Stream from 'effect/Stream'
 
-import type {
-  LegacyAdapterEvent as AdapterEvent,
-  LegacyProviderSession as ProviderSession,
-} from '../provider/legacyEvents'
+import { randomUUID } from 'node:crypto'
+
+import { presentItem } from '../main/session/present'
+import * as S from '../main/session/state'
+import type { Item, TurnId } from '../provider/events'
+import type { AdapterEvent, ProviderSession } from '../provider/ProviderAdapter'
 import * as ClaudeAdapter from './ClaudeAdapter'
 import {
   assistantFrame,
@@ -21,8 +23,8 @@ import {
 
 /**
  * Protocol cases T3 Code's Claude adapter handles (ClaudeAdapterV2.ts at 5c6f2f12) that this
- * adapter did not. Each test states the behaviour Docs needs; the skipped ones name the
- * package that builds them (research/reports/fable-provider-parity.md, section 3).
+ * adapter did not. Each test states the behaviour Docs needs; C-6 to C-9 are PAR-B's
+ * (research/reports/fable-provider-parity.md, section 3).
  */
 
 const SETTINGS = { model: 'default', effort: 'high', serviceTier: null, mode: null }
@@ -51,18 +53,24 @@ const open = (options: FakeClaudeOptions = {}) =>
     return { fake, session, events }
   })
 
-const send = (session: ProviderSession, threadId: string, text: string) =>
-  session.send(threadId, { text, images: [], skill: null, clientId: session.messageId() }, SETTINGS)
+const send = (session: ProviderSession, threadId: string, text: string, turnId: TurnId = randomUUID()) =>
+  Effect.as(
+    session.send(threadId, turnId, { text, images: [], skill: null, clientId: session.messageId() }, SETTINGS),
+    turnId,
+  )
 
-const started = (events: ReadonlyArray<AdapterEvent>) => events.filter((event) => event.type === 'turnStarted')
-const ended = (events: ReadonlyArray<AdapterEvent>) => events.filter((event) => event.type === 'turnEnded')
+const started = (events: ReadonlyArray<AdapterEvent>) => events.filter((event) => event.type === 'turn.started')
+const ended = (events: ReadonlyArray<AdapterEvent>) => events.filter((event) => event.type === 'turn.ended')
+const items = (events: ReadonlyArray<AdapterEvent>): Item[] =>
+  events.flatMap((event) => (event.type === 'item.upserted' ? [event.item] : []))
+/** The blocks the page draws for the items. */
+const blocks = (events: ReadonlyArray<AdapterEvent>) => items(events).map(presentItem)
 /** Everything an event can put on the page: block titles, bodies and streamed text. */
 const pageText = (events: ReadonlyArray<AdapterEvent>) =>
-  events
-    .flatMap((event) =>
-      event.type === 'block' ? [JSON.stringify(event.block)] : event.type === 'text' ? [event.delta] : [],
-    )
-    .join('\n')
+  [
+    ...blocks(events).map((block) => JSON.stringify(block)),
+    ...events.flatMap((event) => (event.type === 'item.delta' ? [event.delta] : [])),
+  ].join('\n')
 
 /** A notice Claude Code writes itself: an assistant frame from the model "<synthetic>". */
 const cliNotice = (text: string, error: string) =>
@@ -99,8 +107,7 @@ describe('ClaudeAdapter parity with T3 Code', () => {
       expect(pageText(events)).not.toContain('/login')
       // The error is a class Docs words itself (present.ts); the provider's sentence is only the logged detail.
       const [end] = ended(events)
-      expect(end).toMatchObject({ failure: { class: 'auth' } })
-      expect(end && 'error' in end).toBe(false)
+      expect(end).toMatchObject({ status: 'failed', failure: { class: 'auth' } })
     }),
   )
 
@@ -126,7 +133,7 @@ describe('ClaudeAdapter parity with T3 Code', () => {
           },
         ]),
       )
-      yield* until(() => events.some((event) => event.type === 'block'))
+      yield* until(() => blocks(events).length > 0)
       yield* settle
       // T3 classifies every native tool (ClaudeAdapterV2.ts:3221-3246); the page shows the kind, never the name.
       expect(pageText(events)).not.toMatch(/claude|anthropic|mcp__|subagent|TodoWrite|Used Agent|Using Agent/i)
@@ -143,9 +150,9 @@ describe('ClaudeAdapter parity with T3 Code', () => {
         assistantFrame('msg_q', [{ type: 'tool_use', id: 'toolu_q', name: 'AskUserQuestion', input }]),
       )
       fake.queries[0]!.askTool('AskUserQuestion', input, 'toolu_q')
-      yield* until(() => events.some((event) => event.type === 'block' && event.block.kind === 'approval'))
+      yield* until(() => blocks(events).some((block) => block.kind === 'approval'))
       yield* settle
-      expect(events.filter((event) => event.type === 'block' && event.block.kind === 'callout')).toEqual([])
+      expect(blocks(events).filter((block) => block.kind === 'callout')).toEqual([])
     }),
   )
 
@@ -155,18 +162,16 @@ describe('ClaudeAdapter parity with T3 Code', () => {
       yield* send(session, DOC, 'Plan it')
       yield* until(() => fake.queries[0]?.prompts.length === 1)
       fake.queries[0]!.askTool('ExitPlanMode', { plan: '1. Read the notes\n2. Write the summary' }, 'toolu_p')
-      yield* until(() => events.some((event) => event.type === 'block' && event.block.kind === 'approval'))
-      const card = events.flatMap((event) =>
-        event.type === 'block' && event.block.kind === 'approval' ? [event.block] : [],
-      )[0]
+      yield* until(() => blocks(events).some((block) => block.kind === 'approval'))
+      const card = blocks(events).find((block) => block.kind === 'approval')
       // T3 captures the plan from ExitPlanMode (ClaudeAdapterV2.ts:11237-11255) instead of a bare tool prompt.
       expect(card?.title).toBe('Review the plan?')
       expect(card?.body).toContain('Read the notes')
     }),
   )
 
-  // Owned by PAR-B item 1 (ARCH-4b).
-  it.effect.skip("a background task's bookkeeping result does not end the person's turn", () =>
+  // PAR-B item 1.
+  it.effect("C-6: a background task's bookkeeping result does not end the person's turn", () =>
     Effect.gen(function* () {
       const { fake, session, events } = yield* open()
       yield* send(session, DOC, 'Run the long job')
@@ -178,11 +183,13 @@ describe('ClaudeAdapter parity with T3 Code', () => {
       fake.queries[0]?.push(resultFrame({ origin: { kind: 'task-notification' }, num_turns: 0 }))
       yield* settle
       expect(ended(events)).toEqual([])
+      fake.queries[0]?.push(resultFrame())
+      yield* until(() => ended(events).length === 1)
     }),
   )
 
-  // Owned by PAR-B item 2 (ARCH-4b).
-  it.effect.skip('shows work Claude Code starts on its own as a running turn', () =>
+  // PAR-B item 2.
+  it.effect('C-7: shows work Claude Code starts on its own as a running turn', () =>
     Effect.gen(function* () {
       const { fake, session, events } = yield* open()
       yield* send(session, DOC, 'Start a background job')
@@ -191,14 +198,20 @@ describe('ClaudeAdapter parity with T3 Code', () => {
       yield* until(() => ended(events).length === 1)
       // A finished background task wakes the session with no prompt from Docs.
       fake.queries[0]?.push(assistantFrame('msg_wake', [{ type: 'text', text: 'The job finished.' }]))
-      yield* until(() => events.some((event) => event.type === 'block' && event.block.kind === 'agent'))
+      yield* until(() => blocks(events).some((block) => block.kind === 'agent'))
       // The page must show Working and Stop for it (T3 trap: "work the provider starts on its own").
       expect(started(events)).toHaveLength(2)
+      // The turn starts before its answer shows.
+      const answer = events.findIndex((event) => event.type === 'item.upserted' && event.item.kind === 'assistant')
+      expect(events.indexOf(started(events)[1]!)).toBeLessThan(answer)
+      fake.queries[0]?.push(resultFrame())
+      yield* until(() => ended(events).length === 2)
+      expect(ended(events)[1]).toMatchObject({ status: 'completed' })
     }),
   )
 
-  // Owned by PAR-B item 3 (ARCH-4b).
-  it.effect.skip('a Stop pressed before the turn started still stops it', () =>
+  // PAR-B item 3.
+  it.effect('C-8: a Stop pressed before the turn started still stops it', () =>
     Effect.gen(function* () {
       const fake = makeFakeClaude({ ...HISTORY, reply: null })
       let release = () => {}
@@ -212,26 +225,37 @@ describe('ClaudeAdapter parity with T3 Code', () => {
         },
       }
       const session = yield* ClaudeAdapter.make(() => Promise.resolve(sdk)).openSession
-      const created = yield* session.createThread({ cwd: '/tmp', title: null, settings: SETTINGS } as never)
-      const sending = yield* send(session, created.threadId, 'Hi').pipe(Effect.forkScoped)
+      const events: AdapterEvent[] = []
+      yield* Stream.runForEach(session.events, (event) => Effect.sync(() => events.push(event))).pipe(Effect.forkScoped)
+      const created = yield* session.createThread({ cwd: '/tmp', projectId: null, title: null, settings: SETTINGS })
+      const sending = yield* send(session, created.threadId, 'Hi', 'turn-1').pipe(Effect.forkScoped)
       yield* settle
-      yield* session.interrupt(created.threadId)
+      const stopping = yield* session.interrupt(created.threadId, 'turn-1').pipe(Effect.forkScoped)
+      yield* settle
       release()
       yield* Fiber.join(sending)
-      yield* settle
-      const query = fake.queries[0]
+      yield* Fiber.join(stopping)
       // T3 holds the Stop until the turn exists, then stops it (adding-a-provider.md, "Stop sent before the turn started").
-      expect(query === undefined || query.prompts.length === 0 || query.calls.includes('interrupt')).toBe(true)
+      expect(fake.queries[0]?.calls).toContain('interrupt')
+      fake.queries[0]?.push(resultFrame({ terminal_reason: 'aborted_streaming', is_error: true }))
+      yield* until(() => ended(events).length === 1)
+      expect(ended(events)[0]).toMatchObject({ turnId: 'turn-1', status: 'interrupted', failure: null })
     }),
   )
 
-  // Owned by PAR-B item 6 (ARCH-4b).
-  it.effect.skip('tells the page when the provider is retrying or rate limited', () =>
+  // PAR-B item 6.
+  it.effect('C-9: tells the page when the provider is retrying or near a limit, and the retry clears', () =>
     Effect.gen(function* () {
       const { fake, session, events } = yield* open()
       yield* send(session, DOC, 'Hi')
       yield* until(() => fake.queries[0]?.prompts.length === 1)
-      const before = events.length
+      const limit = (status: string, rateLimitType: string, uuid: string) =>
+        ({
+          type: 'rate_limit_event',
+          rate_limit_info: { status, resetsAt: 1900000000, rateLimitType },
+          uuid,
+          session_id: '',
+        }) as never
       fake.queries[0]?.push({
         type: 'system',
         subtype: 'api_retry',
@@ -243,15 +267,46 @@ describe('ClaudeAdapter parity with T3 Code', () => {
         uuid: 'r1',
         session_id: '',
       } as never)
+      fake.queries[0]?.push(limit('allowed_warning', 'five_hour', 'w1'))
+      // One warning per limit type.
+      fake.queries[0]?.push(limit('allowed_warning', 'five_hour', 'w2'))
+      fake.queries[0]?.push(limit('allowed_warning', 'seven_day', 'w3'))
       fake.queries[0]?.push({
-        type: 'rate_limit_event',
-        rate_limit_info: { status: 'rejected', resetsAt: 1900000000, rateLimitType: 'five_hour' },
-        uuid: 'r2',
+        type: 'system',
+        subtype: 'compact_boundary',
+        compact_metadata: { trigger: 'auto', pre_tokens: 1 },
+        uuid: 'c1',
         session_id: '',
       } as never)
       yield* settle
       // T3 shows a retry item that clears (ClaudeAdapterV2.ts:10103-10149) and a usage-limit notice (:9610-9695).
-      expect(events.length).toBeGreaterThan(before)
+      const notices = items(events).flatMap((item) => (item.kind === 'notice' ? [[item.notice, item.detail]] : []))
+      expect(notices).toEqual([
+        ['retrying', null],
+        ['warning', null],
+        ['warning', null],
+        ['compacted', null],
+      ])
+      expect(pageText(events)).not.toMatch(/overloaded|five_hour|seven_day/)
+
+      // The reducer drops a retrying notice on the next content: the answer arrives.
+      let state = S.showThread(
+        S.adopt(
+          S.initialState('claude', () => '/tmp'),
+          'claude',
+          { threadId: DOC, title: 'Doc', items: [], olderCursor: null, cwd: '/tmp', activeTurnId: null },
+          0,
+        ),
+        'claude',
+        DOC,
+      )
+      fake.queries[0]?.push(assistantFrame('msg_a', [{ type: 'text', text: 'Week 3 covers attention.' }]))
+      fake.queries[0]?.push(resultFrame())
+      yield* until(() => ended(events).length === 1)
+      for (const event of events) if ('threadId' in event) state = S.applyThreadEvent(state, 'claude', event, 0)
+      const titles = S.toSnapshot(state).blocks.flatMap((block) => (block.kind === 'callout' ? [block.title] : []))
+      expect(titles).not.toContain('Trying again')
+      expect(titles).toContain('Earlier content summarized')
     }),
   )
 })

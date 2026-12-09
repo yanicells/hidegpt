@@ -12,6 +12,7 @@ import type {
   Query,
   SDKControlInitializeResponse,
   SDKMessage,
+  SDKResultMessage,
   SDKUserMessage,
   SpawnOptions as ClaudeSpawnOptions,
 } from '@anthropic-ai/claude-agent-sdk'
@@ -25,35 +26,44 @@ import * as Queue from 'effect/Queue'
 import * as Scope from 'effect/Scope'
 import * as Stream from 'effect/Stream'
 
+import { presentDecline, UNTITLED_DOCUMENT, type Decline } from '../main/session/present'
 import { logDefects, reportDefect } from '../provider/DefectReport'
 import {
   BinaryMissingError,
-  DEFECT_MESSAGE,
   NotLoggedInError,
   ProviderRequestError,
   ProviderTimeoutError,
   type ProviderError,
+  type Rejection,
 } from '../provider/errors'
+import type { Failure, Item, TurnId } from '../provider/events'
+import { failureOf } from '../provider/failure'
 import type { ProcessSupervisor } from '../provider/ProcessSupervisor'
-import type { TurnInput, TurnSettings } from '../provider/ProviderAdapter'
 import type {
-  LegacyAdapterEvent as AdapterEvent,
-  LegacyOpenedThread as OpenedThread,
-  LegacyProviderAdapter as ProviderAdapter,
-  LegacyProviderSession as ProviderSession,
-} from '../provider/legacyEvents'
-import { CAPABILITIES, type Block, type DocSummary } from '../shared/model'
+  AdapterEvent,
+  OpenedThread,
+  ProviderAdapter,
+  ProviderSession,
+  TurnInput,
+  TurnSettings,
+} from '../provider/ProviderAdapter'
+import { makeTurnGate } from '../provider/turnGate'
+import { makeTurnTracker, type TurnOutcome } from '../provider/turnTracker'
+import { CAPABILITIES, type ApprovalReply, type DocSummary } from '../shared/model'
 import {
   askedQuestions,
-  blocksFromSessionMessages,
   emptyStreamState,
+  isForeignResult,
   isSignedIn,
-  permissionBlock,
-  permissionBlockId,
+  itemsFromSessionMessages,
+  permissionRequest,
   questionAnswers,
-  questionBlock,
+  questionRequest,
   readMessage,
+  requestId,
+  resultOutcome,
   sessionTitle,
+  SYNTHETIC_MODEL,
   toDoc,
   toModels,
   toSkills,
@@ -69,8 +79,10 @@ import { packagedClaudeExecutable } from './executable'
  *
  * Each document that is answering owns one long-lived `query()` fed by a
  * prompt queue (T3 Code's streaming-input pattern). It starts on the first
- * send, settles its turn on the `result` frame, and settles it as failed if
- * Claude Code exits first; the next send then resumes the transcript.
+ * send. It speaks the canonical contract (`src/provider/events.ts`): turns go
+ * through the shared tracker and gate, a turn ends on the `result` that echoes
+ * its prompt, and as a lost connection if Claude Code exits first; the next
+ * send then resumes the transcript.
  *
  * The streaming-input query per document, the probe and the approval bridge are
  * adapted from T3 Code (apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts
@@ -88,7 +100,6 @@ const provider = 'claude' as const
 const DEFAULT_DEADLINE = 30
 /** Claude Code can block at startup (a slow MCP server, an auth prompt); T3 Code waits 25 s. */
 export const PROBE_SECONDS = 25
-export const INTERRUPT_SECONDS = 10
 const PAGE = 60
 const MAX_DOCS = 500
 const SIGN_IN = 'Claude signs in outside Docs. Run `claude` in a terminal and log in, then use Tools → Refresh.'
@@ -117,7 +128,9 @@ const request = <A>(operation: string, run: () => Promise<A>, seconds = DEFAULT_
     }),
   )
 
-const rejected = (operation: string, detail: string) => new ProviderRequestError({ provider, operation, detail })
+/** A request refused here, before the SDK sees it; the page words it by `reason`. */
+const rejected = (operation: string, reason: Rejection) =>
+  new ProviderRequestError({ provider, operation, detail: reason, reason })
 
 /** A prompt that never yields, so a probe starts Claude Code without sending anything to the model. */
 // oxlint-disable-next-line require-yield -- it must never yield
@@ -128,8 +141,10 @@ async function* silentPrompt(signal: AbortSignal): AsyncGenerator<SDKUserMessage
   })
 }
 
+const imageType = (path: string) => IMAGE_TYPES[extname(path).toLowerCase()]
+
 async function imageBlock(path: string) {
-  const media_type = IMAGE_TYPES[extname(path).toLowerCase()] ?? 'image/png'
+  const media_type = imageType(path) ?? 'image/png'
   const data = (await readFile(path)).toString('base64')
   return { type: 'image' as const, source: { type: 'base64' as const, media_type, data } }
 }
@@ -150,11 +165,16 @@ type Live = {
   readonly state: StreamState
   model: string | null
   effort: EffortLevel | null
-  turn: boolean
-  /** Counts sends, so a stop timer only settles the turn it was started for. */
-  turns: number
-  stopping: boolean
+  /** The turn this process is answering (sent here, or started by Claude Code itself), until its result. */
+  turn: TurnId | null
+  /** The uuid of that turn's prompt, which its result echoes; null for a turn Claude Code started. */
+  prompt: string | null
+  /** Claude Code has begun answering that turn, so it has the prompt and a Stop can interrupt it. */
+  answering: boolean
+  /** Background tasks (subagents, shells) still running, with the turn that started each. */
+  readonly tasks: Map<string, TurnId | null>
   settled: boolean
+  /** Claude Code's last stderr line, for the log only. */
   stderr: string | undefined
 }
 
@@ -163,18 +183,48 @@ type ThreadInfo = {
   cwd: string
   /** A transcript exists, so the next process resumes it instead of starting it. */
   saved: boolean
-  /** A name given before the first message, applied once the transcript exists. */
+  /** A name given before the first message: the new session takes it, or it is applied once the transcript exists. */
   pendingTitle: string | null
 }
 
 type PendingApproval = {
   readonly threadId: string
+  readonly toolUseID: string
   readonly input: Record<string, unknown>
   readonly questions: ReadonlyArray<AskedQuestion> | null
   readonly decision: Deferred.Deferred<PermissionResult>
 }
 
 const loadRealSdk = (): Promise<ClaudeSdk> => import('@anthropic-ai/claude-agent-sdk')
+
+const deny = (decline: Decline, toolUseID?: string): PermissionResult => ({
+  behavior: 'deny',
+  message: presentDecline(decline),
+  ...(toolUseID ? { toolUseID } : {}),
+})
+
+/**
+ * The person's answer, as Claude Code takes it: tied to its tool call, and classed as their own
+ * decision for this call only. Adapted from T3 Code (apps/server/src/orchestration-v2/Adapters/
+ * ClaudeAdapterV2.ts, `permissionResultFromDecision`) at commit 5c6f2f12.
+ * Copyright (c) 2026 T3 Tools Inc. MIT License; see THIRD_PARTY_NOTICES.md.
+ */
+function decisionOf(pending: PendingApproval, reply: ApprovalReply): PermissionResult {
+  const toolUseID = pending.toolUseID
+  if (!reply.accept) {
+    const declined = deny(pending.questions ? 'questions_declined' : 'declined', toolUseID)
+    return { ...declined, decisionClassification: 'user_reject' }
+  }
+  const allowed = pending.questions
+    ? questionAnswers(pending.input, pending.questions, reply.answers)
+    : ({ behavior: 'allow', updatedInput: pending.input } as const)
+  return { ...allowed, toolUseID, decisionClassification: 'user_temporary' }
+}
+
+/** A frame that shows Claude Code answering: what starts a turn when none is open. */
+const startsAnswer = (message: SDKMessage) =>
+  (message.type === 'stream_event' && message.parent_tool_use_id === null && message.event.type === 'message_start') ||
+  (message.type === 'assistant' && message.parent_tool_use_id === null && message.message.model !== SYNTHETIC_MODEL)
 
 /**
  * `loadSdk` defaults to a lazy import, so the SDK loads only when the Claude library connects.
@@ -212,7 +262,7 @@ export function make(
        * updates itself in the background (https://code.claude.com/docs/en/env-vars).
        * It goes here, not in the query's `env`, which would replace the
        * inherited environment and be recorded with the query's options. Only
-       * stderr is read, for the last line of a failed start.
+       * stderr is read, for the log when Claude Code stops.
        */
       const spawnOptions = (onStderr: (text: string) => void) =>
         spawn
@@ -222,11 +272,18 @@ export function make(
             }
           : { stderr: onStderr }
 
+      // A Claude turn's native id is its prompt's uuid, queued as the start's last step, so a
+      // start never fails after Claude Code has its prompt: no given-up turn can start late.
+      const tracker = yield* makeTurnTracker({ provider, emit })
+      const gate = makeTurnGate(tracker)
+
       const threads = new Map<string, ThreadInfo>()
       const lives = new Map<string, Live>()
       const approvals = new Map<string, PendingApproval>()
-      /** The full block list of each open document, for "Load earlier". */
-      const history = new Map<string, ReadonlyArray<Block>>()
+      /** Turns the person stopped, so a failure Claude Code reports for one ends it as interrupted. */
+      const stopped = new Set<TurnId>()
+      /** Every item of each open document, for "Load earlier". */
+      const history = new Map<string, ReadonlyArray<Item>>()
       const probes = new Map<string, Deferred.Deferred<SDKControlInitializeResponse, ProviderError>>()
 
       const infoOf = (threadId: string): ThreadInfo => {
@@ -304,10 +361,9 @@ export function make(
 
       // ---- approvals ----------------------------------------------------------------
 
-      const deny = (message: string): PermissionResult => ({ behavior: 'deny', message })
-
       /**
-       * Bridges `canUseTool` to an approval block, one Deferred per request.
+       * Bridges `canUseTool` to a request item, one Deferred per request. A request with no turn
+       * open has no one to answer it, so Claude Code is told no at once (PAR-B item 7).
        * Adapted from T3 Code (apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts) at commit 8a14762c.
        * Copyright (c) 2026 T3 Tools Inc. MIT License; see THIRD_PARTY_NOTICES.md.
        */
@@ -317,20 +373,25 @@ export function make(
         input: Record<string, unknown>,
         options: Parameters<CanUseTool>[2],
       ) => {
-        const id = permissionBlockId(options.toolUseID)
+        const id = requestId(options.toolUseID)
         return Effect.gen(function* () {
+          const turnId = tracker.current(threadId)
+          if (turnId === null) return deny('declined', options.toolUseID)
           const questions = tool === 'AskUserQuestion' ? askedQuestions(input) : null
+          const item = questions ? questionRequest(id, questions) : permissionRequest(id, tool, input)
           const decision = yield* Deferred.make<PermissionResult>()
-          approvals.set(id, { threadId, input, questions, decision })
-          const block = questions ? questionBlock(id, questions) : permissionBlock(id, tool, input)
-          yield* emit({ type: 'block', threadId, block })
-          // Claude Code withdraws the request when the turn stops.
+          approvals.set(id, { threadId, toolUseID: options.toolUseID, input, questions, decision })
+          yield* emit({ type: 'item.upserted', threadId, turnId, item })
+          // Claude Code withdraws the request when the turn stops; the card then waits on no one.
           const withdrawn = Effect.callback<PermissionResult>((resume) => {
             const abort = () =>
               resume(
-                emit({ type: 'resolved', threadId, blockId: id, resolved: 'skipped' }).pipe(
-                  Effect.as(deny('Cancelled.')),
-                ),
+                emit({
+                  type: 'item.upserted',
+                  threadId,
+                  turnId: tracker.current(threadId),
+                  item: { ...item, status: 'expired' },
+                }).pipe(Effect.as(deny('stopped', options.toolUseID))),
               )
             if (options.signal.aborted) abort()
             else options.signal.addEventListener('abort', abort, { once: true })
@@ -340,41 +401,56 @@ export function make(
         }).pipe(Effect.ensuring(Effect.sync(() => approvals.delete(id))))
       }
 
-      const cancelApprovals = (threadId: string) =>
+      /** Requests still waiting no longer wait: Claude Code is told no, and a late reply is refused. */
+      const expireApprovals = (threadId: string, decline: Decline) =>
         Effect.forEach(
           [...approvals].filter(([, pending]) => pending.threadId === threadId),
-          ([id, pending]) =>
-            Effect.gen(function* () {
-              approvals.delete(id)
-              if (yield* Deferred.succeed(pending.decision, deny('The document closed.'))) {
-                yield* emit({ type: 'resolved', threadId, blockId: id, resolved: 'skipped' })
-              }
-            }),
+          ([id, pending]) => {
+            approvals.delete(id)
+            return Deferred.succeed(pending.decision, deny(decline, pending.toolUseID))
+          },
           { discard: true },
         )
+
+      // ---- turns ------------------------------------------------------------------
+
+      /** Ends `turnId` if it is still the open turn; its requests expire with it. */
+      const endTurn = (threadId: string, turnId: TurnId, outcome: TurnOutcome) =>
+        Effect.gen(function* () {
+          // A turn the person stopped ends as stopped, whatever Claude Code made of the interruption.
+          const wasStopped = stopped.delete(turnId)
+          const ending: TurnOutcome =
+            wasStopped && outcome.status === 'failed' ? { status: 'interrupted', failure: null } : outcome
+          if (tracker.current(threadId) === turnId) yield* tracker.end(threadId, ending)
+          yield* expireApprovals(threadId, 'stopped')
+        })
 
       // ---- live queries -----------------------------------------------------------
 
       /**
-       * Ends a document's process once. A turn still running is settled here, so the
-       * page never stays on "Working…" after Claude Code is gone.
+       * Ends a document's process once. The turn it was answering ends with `outcome`, so the page
+       * never stays on "Working…" after Claude Code is gone; null leaves the turn to the caller.
        */
-      const settle = (live: Live, error: string | undefined) =>
+      const settle = (live: Live, outcome: TurnOutcome | null) =>
         Effect.gen(function* () {
           if (live.settled) return
           live.settled = true
           if (lives.get(live.threadId) === live) lives.delete(live.threadId)
           yield* Queue.end(live.prompts)
           live.query.close()
-          yield* cancelApprovals(live.threadId)
-          if (!live.turn) return
-          live.turn = false
-          yield* emit({ type: 'turnEnded', threadId: live.threadId, ...(live.stopping || !error ? {} : { error }) })
+          const turnId = live.turn
+          live.turn = null
+          live.prompt = null
+          if (turnId !== null && outcome) yield* endTurn(live.threadId, turnId, outcome)
+          // A turn left to the caller already ended in the tracker (a Stop never confirmed).
+          else if (turnId !== null) stopped.delete(turnId)
+          yield* expireApprovals(live.threadId, 'closed')
         })
 
-      const stoppedMessage = (live: Live, exit: Exit.Exit<void, unknown>) => {
-        const detail = live.stderr ?? (exit._tag === 'Failure' ? errorDetail(Cause.squash(exit.cause)) : undefined)
-        return `Claude Code stopped before it finished${detail ? ` (${detail})` : ''}. Send your message again to continue.`
+      /** Claude Code stopped mid-turn, as the connection lost (PAR-B item 5); its own words stay in the log. */
+      const stoppedEarly = (exit: Exit.Exit<void, unknown>): TurnOutcome => {
+        const cause = exit._tag === 'Failure' ? errorDetail(Cause.squash(exit.cause)) : 'Claude Code stopped'
+        return { status: 'failed', failure: failureOf('transport_error', cause) }
       }
 
       const afterTurn = (live: Live) =>
@@ -389,42 +465,77 @@ export function make(
           )
         })
 
+      /** A `result`: it ends the process's turn, unless it is another turn's or a task's bookkeeping. */
+      const onResult = (live: Live, message: SDKResultMessage) =>
+        Effect.gen(function* () {
+          if (isForeignResult(message, live.prompt)) {
+            return yield* Effect.logDebug('Dropped a result that ends no turn of this document').pipe(
+              Effect.annotateLogs({ threadId: live.threadId }),
+            )
+          }
+          yield* afterTurn(live)
+          const outcome = resultOutcome(live.state, message)
+          const turnId = live.turn
+          live.turn = null
+          live.prompt = null
+          if (turnId !== null) yield* endTurn(live.threadId, turnId, outcome)
+        })
+
       const onMessage = (live: Live, message: SDKMessage) =>
         Effect.gen(function* () {
-          if (message.type === 'assistant') infoOf(live.threadId).saved = true
+          const { threadId } = live
+          if (message.type === 'result') return yield* onResult(live, message)
+          if (message.type === 'assistant') infoOf(threadId).saved = true
+          // Claude Code answering with no turn open started one itself (a background task woke it):
+          // the page shows it running, with Stop (PAR-B item 2).
+          if (startsAnswer(message)) {
+            if (live.turn === null) {
+              live.turn = yield* tracker.adopt(threadId, null)
+              live.prompt = null
+            }
+            live.answering = true
+          }
           for (const emission of readMessage(live.state, message)) {
-            if (emission.type === 'block')
-              yield* emit({ type: 'block', threadId: live.threadId, block: emission.block })
-            else if (emission.type === 'text') {
-              yield* emit({
-                type: 'text',
-                threadId: live.threadId,
-                blockId: emission.blockId,
-                delta: emission.delta,
-                create: { kind: 'agent' },
-              })
-            } else {
-              yield* afterTurn(live)
-              if (!live.turn) continue
-              live.turn = false
-              const failure = live.stopping ? undefined : emission.failure
-              live.stopping = false
-              // Classed here; the session manager words it and logs the provider's text.
-              yield* emit({ type: 'turnEnded', threadId: live.threadId, ...(failure ? { failure } : {}) })
+            const turnId = tracker.current(threadId)
+            switch (emission.type) {
+              case 'item':
+                yield* emit({ type: 'item.upserted', threadId, turnId, item: emission.item })
+                break
+              case 'delta':
+                // Text after its turn ended (a Stop's trailing frames) has no turn to stream into.
+                if (turnId !== null) {
+                  const { itemId, delta, create } = emission
+                  yield* emit({ type: 'item.delta', threadId, itemId, delta, create })
+                }
+                break
+              case 'task':
+                if (emission.running) live.tasks.set(emission.taskId, live.turn)
+                else live.tasks.delete(emission.taskId)
+                break
             }
           }
         })
 
-      /** Reads one process's frames until it exits, then settles whatever it left running. */
+      /** Reads one process's frames until it exits, then ends whatever turn it left running. */
       const consume = (live: Live) =>
         Stream.fromAsyncIterable(live.query, (cause) => cause).pipe(
           Stream.runForEach((message) => onMessage(live, message)),
           Effect.exit,
-          // A die is a Docs bug reading a frame: report it, and keep its raw text off the page.
           Effect.flatMap((exit) =>
-            exit._tag === 'Failure' && Cause.hasDies(exit.cause)
-              ? Effect.flatMap(reportDefect(exit.cause), () => settle(live, DEFECT_MESSAGE))
-              : settle(live, stoppedMessage(live, exit)),
+            Effect.gen(function* () {
+              // A die is a Docs bug reading a frame: reported, and its text stays off the page.
+              if (exit._tag === 'Failure' && Cause.hasDies(exit.cause)) {
+                const reportId = yield* reportDefect(exit.cause)
+                const failure: Failure = { ...failureOf('unknown', `defect ${reportId}`), reportId }
+                return yield* settle(live, { status: 'failed', failure })
+              }
+              if (live.stderr && !live.settled) {
+                yield* Effect.logWarning('Claude Code stopped').pipe(
+                  Effect.annotateLogs({ threadId: live.threadId, stderr: live.stderr }),
+                )
+              }
+              yield* settle(live, stoppedEarly(exit))
+            }),
           ),
         )
 
@@ -440,6 +551,10 @@ export function make(
             )
             if (existing) info.saved = true
           }
+          // A new session takes the name given before its first message, so Claude Code does not
+          // name it (T3-C:1993-1994). Untitled, Claude Code names it from the content (D5).
+          const title = info.saved ? null : info.pendingTitle
+          if (title) info.pendingTitle = null
           const prompts = yield* Queue.unbounded<SDKUserMessage, Cause.Done>()
           const effort = effortOf(settings.effort)
           const live: Live = {
@@ -448,9 +563,10 @@ export function make(
             state: emptyStreamState(),
             model: settings.model,
             effort,
-            turn: false,
-            turns: 0,
-            stopping: false,
+            turn: null,
+            prompt: null,
+            answering: false,
+            tasks: new Map(),
             settled: false,
             stderr: undefined,
             query: sdk.query({
@@ -459,6 +575,7 @@ export function make(
                 ...binary,
                 cwd: existsSync(info.cwd) ? info.cwd : homedir(),
                 ...(info.saved ? { resume: threadId } : { sessionId: threadId }),
+                ...(title ? { title } : {}),
                 ...(settings.model ? { model: settings.model } : {}),
                 ...(effort ? { effort } : {}),
                 includePartialMessages: true,
@@ -468,7 +585,7 @@ export function make(
                       // A Docs bug building the request: report it and refuse the tool, so the turn goes on.
                       Effect.catchCauseIf(
                         (cause) => !Cause.hasInterruptsOnly(cause),
-                        (cause) => Effect.as(reportDefect(cause), deny(DEFECT_MESSAGE)),
+                        (cause) => Effect.as(reportDefect(cause), deny('failed', options.toolUseID)),
                       ),
                     ),
                   ),
@@ -498,30 +615,94 @@ export function make(
           }
         })
 
+      // A picture Claude can't read is refused here, before anything is sent (T3-C:2529-2543).
       const userContent = (input: TurnInput) =>
-        Effect.tryPromise({
-          try: async (): Promise<SDKUserMessage['message']['content']> => {
-            const pictures = await Promise.all(input.images.map(imageBlock))
-            // Claude Code expands a leading /name into that skill, as it does when typed in the terminal.
-            const prompt = input.skill ? `/${input.skill.name} ${input.text}`.trim() : input.text
-            return [...pictures, ...(prompt ? [{ type: 'text' as const, text: prompt }] : [])]
-          },
-          catch: () => rejected('send', 'Docs could not read an attached file.'),
+        input.images.some((path) => !imageType(path))
+          ? Effect.fail(rejected('send', 'attachment_unsupported'))
+          : Effect.tryPromise({
+              try: async (): Promise<SDKUserMessage['message']['content']> => {
+                const pictures = await Promise.all(input.images.map(imageBlock))
+                // Claude Code expands a leading /name into that skill, as it does when typed in the terminal.
+                const prompt = input.skill ? `/${input.skill.name} ${input.text}`.trim() : input.text
+                return [...pictures, ...(prompt ? [{ type: 'text' as const, text: prompt }] : [])]
+              },
+              catch: () => rejected('send', 'attachment_unreadable'),
+            })
+
+      /**
+       * Queues turn `turnId`'s prompt, starting (or resuming) the document's process first, and
+       * returns the prompt's uuid as the turn's native id: Claude Code echoes it on the turn's
+       * result (PAR-B item 1). The prompt goes last, so a failed start never reaches Claude Code.
+       */
+      const startTurn = (threadId: string, turnId: TurnId, input: TurnInput, settings: TurnSettings) =>
+        Effect.gen(function* () {
+          const content = yield* userContent(input)
+          const running = lives.get(threadId)
+          // Still answering a turn the person stopped: Claude Code never confirmed the Stop, so its
+          // process is closed, and a new one resumes the transcript.
+          if (running && running.turn !== null) yield* settle(running, null)
+          const reused = lives.get(threadId)
+          const live = reused && !reused.settled ? reused : yield* startLive(threadId, settings)
+          if (live === reused) yield* applySettings(live, settings)
+          const uuid = randomUUID()
+          const queued = yield* Queue.offer(live.prompts, {
+            type: 'user',
+            message: { role: 'user', content },
+            parent_tool_use_id: null,
+            uuid,
+          })
+          if (!queued) return yield* Effect.fail(rejected('send', 'session_ended'))
+          live.turn = turnId
+          live.prompt = uuid
+          live.answering = false
+          return uuid
         })
 
-      const pageOf = (blocks: ReadonlyArray<Block>, end: number) => {
+      /**
+       * Stops the turn Claude Code is answering, and the background tasks that turn started, which
+       * an interrupt leaves running (T3-C:8430-8445). Claude Code that does not take the Stop is
+       * closed, which ends the turn.
+       *
+       * Before Claude Code begins answering it may not have read the prompt yet, and the interrupt
+       * then does nothing while the whole answer runs (T3 adding-a-provider.md, "Stop sent before
+       * the turn started"). The process is then closed after it, as T3 does (T3-C:12375-12383), so
+       * the prompt is never answered and the next send resumes the transcript. A Stop during the
+       * answer keeps the process, and the background tasks earlier turns started.
+       */
+      const stopTurn = (threadId: string, turnId: TurnId) =>
+        Effect.gen(function* () {
+          const live = lives.get(threadId)
+          if (!live || live.turn !== turnId) return
+          stopped.add(turnId)
+          const early = !live.answering
+          for (const [taskId, owner] of live.tasks) {
+            if (owner === turnId) yield* fork(request('stopTask', () => live.query.stopTask(taskId), 15))
+          }
+          const interrupted = { status: 'interrupted', failure: null } as const
+          yield* request('interrupt', () => live.query.interrupt(), 10).pipe(
+            Effect.catch(() => settle(live, interrupted)),
+          )
+          if (early) yield* settle(live, interrupted)
+        })
+
+      const pageOf = (items: ReadonlyArray<Item>, end: number) => {
         const start = Math.max(0, end - PAGE)
-        return { blocks: blocks.slice(start, end), cursor: start > 0 ? String(start) : null }
+        return { items: items.slice(start, end), cursor: start > 0 ? String(start) : null }
       }
 
       const readHistory = (threadId: string) =>
         request('getSessionMessages', () => sdk.getSessionMessages(threadId, dirOption(threadId))).pipe(
-          Effect.map(blocksFromSessionMessages),
-          Effect.tap((blocks) => Effect.sync(() => history.set(threadId, blocks))),
+          Effect.map(itemsFromSessionMessages),
+          Effect.tap((items) => Effect.sync(() => history.set(threadId, items))),
         )
 
       yield* Effect.addFinalizer(() =>
-        Effect.forEach([...lives.values()], (live) => settle(live, 'Docs closed this library.'), { discard: true }),
+        Effect.forEach(
+          [...lives.values()],
+          (live) =>
+            settle(live, { status: 'failed', failure: failureOf('transport_error', 'Docs closed this library.') }),
+          { discard: true },
+        ),
       )
 
       const session: ProviderSession = {
@@ -571,7 +752,7 @@ export function make(
           Effect.gen(function* () {
             if (hint?.cwd) infoOf(threadId).cwd = hint.cwd
             const known = threads.get(threadId)
-            const [blocks, info] = yield* Effect.all(
+            const [items, info] = yield* Effect.all(
               [
                 readHistory(threadId),
                 request('getSessionInfo', () => sdk.getSessionInfo(threadId, dirOption(threadId))),
@@ -579,113 +760,62 @@ export function make(
               { concurrency: 'unbounded' },
             )
             // A document created here has no transcript until its first message.
-            if (!info && !blocks.length && known?.saved !== false) {
-              return yield* Effect.fail(rejected('getSessionInfo', 'Claude could not find that document.'))
+            if (!info && !items.length && known?.saved !== false) {
+              return yield* Effect.fail(rejected('getSessionInfo', 'document_missing'))
             }
             const thread = infoOf(threadId)
             thread.cwd = info?.cwd || thread.cwd
             if (info) thread.saved = true
-            const page = pageOf(blocks, blocks.length)
+            const page = pageOf(items, items.length)
             return {
               threadId,
               title: thread.pendingTitle || hint?.name || sessionTitle(info),
-              blocks: page.blocks,
+              items: page.items,
               olderCursor: page.cursor,
               cwd: thread.cwd,
-              streaming: lives.get(threadId)?.turn ?? false,
+              activeTurnId: tracker.current(threadId),
             } satisfies OpenedThread
           }),
 
-        createThread: (options) =>
+        createThread: ({ cwd: folder, title: name }) =>
           Effect.sync(() => {
             const threadId = randomUUID()
-            const cwd = existsSync(options.cwd) ? options.cwd : homedir()
-            const title = options.title?.trim() || null
+            const cwd = existsSync(folder) ? folder : homedir()
+            const title = name?.trim() || null
             threads.set(threadId, { cwd, saved: false, pendingTitle: title })
             history.set(threadId, [])
             return {
               threadId,
-              title: title ?? 'Untitled document',
-              blocks: [],
+              title: title ?? UNTITLED_DOCUMENT,
+              items: [],
               olderCursor: null,
               cwd,
+              activeTurnId: null,
             } satisfies OpenedThread
           }),
 
         loadOlder: (threadId, cursor) =>
           Effect.gen(function* () {
             const end = Number(cursor)
-            if (!Number.isInteger(end) || end <= 0) return { blocks: [], cursor: null }
-            const blocks = history.get(threadId) ?? (yield* readHistory(threadId))
-            return pageOf(blocks, end)
+            if (!Number.isInteger(end) || end <= 0) return { items: [], cursor: null }
+            const items = history.get(threadId) ?? (yield* readHistory(threadId))
+            return pageOf(items, end)
           }),
 
         messageId: () => randomUUID(),
 
-        send: (threadId, input, settings) =>
-          Effect.gen(function* () {
-            const content = yield* userContent(input)
-            const running = lives.get(threadId)
-            if (running?.turn)
-              return yield* Effect.fail(rejected('send', 'Claude is still answering. Wait for it, or stop it first.'))
-            const live = running && !running.settled ? running : yield* startLive(threadId, settings)
-            if (live === running) yield* applySettings(live, settings)
-            live.turn = true
-            live.turns += 1
-            live.stopping = false
-            const queued = yield* Queue.offer(live.prompts, {
-              type: 'user',
-              message: { role: 'user', content },
-              parent_tool_use_id: null,
-            })
-            if (!queued) {
-              live.turn = false
-              return yield* Effect.fail(rejected('send', 'Claude Code stopped. Send your message again to continue.'))
-            }
-            yield* emit({ type: 'turnStarted', threadId })
-          }),
+        send: (threadId, turnId, input, settings, options) =>
+          gate.send(threadId, turnId, options, startTurn(threadId, turnId, input, settings)),
 
-        /**
-         * Asks Claude Code to stop. One that does not end the turn in time (no answer, or an
-         * answer but no result frame) is closed, which settles the turn so the next send works.
-         */
-        interrupt: (threadId) =>
-          Effect.gen(function* () {
-            const live = lives.get(threadId)
-            if (!live?.turn) return
-            live.stopping = true
-            // Keyed to this turn (as T3 Code keys interrupted turns by id): a turn that ends on
-            // its own and a new one stopped later must not be closed by this timer.
-            const turn = live.turns
-            yield* fork(
-              Effect.sleep(Duration.seconds(INTERRUPT_SECONDS)).pipe(
-                Effect.andThen(
-                  Effect.suspend(() =>
-                    live.turns === turn && live.turn && live.stopping ? settle(live, undefined) : Effect.void,
-                  ),
-                ),
-              ),
-            )
-            yield* request('interrupt', () => live.query.interrupt(), INTERRUPT_SECONDS).pipe(
-              Effect.catch(() => settle(live, undefined)),
-              Effect.asVoid,
-            )
-          }),
+        // A Stop that crosses the answer's natural end is not an error: there is nothing left to stop.
+        interrupt: (threadId, turnId) => gate.interrupt(threadId, turnId, () => stopTurn(threadId, turnId)),
 
         respond: (_threadId, approvalId, reply) =>
           Effect.gen(function* () {
             const pending = approvals.get(approvalId)
-            if (!pending)
-              return yield* Effect.fail(rejected('respond', 'This request is no longer waiting for an answer.'))
-            const result: PermissionResult = pending.questions
-              ? reply.accept
-                ? questionAnswers(pending.input, pending.questions, reply.answers)
-                : deny('The person skipped these questions.')
-              : reply.accept
-                ? { behavior: 'allow', updatedInput: pending.input }
-                : deny('The person skipped this step.')
+            if (!pending) return yield* Effect.fail(rejected('respond', 'request_gone'))
             approvals.delete(approvalId)
-            yield* Deferred.succeed(pending.decision, result)
+            yield* Deferred.succeed(pending.decision, decisionOf(pending, reply))
           }),
 
         rename: (threadId, name) =>
@@ -703,7 +833,7 @@ export function make(
           Effect.gen(function* () {
             history.delete(threadId)
             const live = lives.get(threadId)
-            if (live && !live.turn) yield* settle(live, undefined)
+            if (live && live.turn === null) yield* settle(live, null)
           }),
       }
       return session

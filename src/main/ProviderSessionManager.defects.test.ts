@@ -9,7 +9,6 @@ import * as TestClock from 'effect/testing/TestClock'
 import * as CodexAdapter from '../codex/CodexAdapter'
 import { makeFakeCodex, type FakeCodexOptions } from '../codex/FakeCodex'
 import { CommandRejectedError, DEFECT_MESSAGE } from '../provider/errors'
-import { fromLegacy } from '../provider/legacyEvents'
 import type { ProviderAdapter, ProviderSession } from '../provider/ProviderAdapter'
 import type { Snapshot } from '../shared/model'
 import { layerAdapters } from './ProviderRegistry'
@@ -33,7 +32,7 @@ const setup = (patch: Partial<ProviderSession>, fake?: FakeCodexOptions) =>
     const manager = yield* Manager.make({
       defaultCwd: () => '/tmp/docs',
       openExternal: () => Effect.void,
-    }).pipe(Effect.provide(layerAdapters({ codex: patched(fromLegacy(CodexAdapter.make(peer.connect)), patch) })))
+    }).pipe(Effect.provide(layerAdapters({ codex: patched(CodexAdapter.make(peer.connect), patch) })))
     yield* manager.start('codex')
     yield* until(manager, (snapshot) => snapshot.status === 'ready' && snapshot.models.length > 0)
     return { peer, manager }
@@ -118,7 +117,7 @@ describe('ProviderSessionManager: a defect undoes the optimistic state', () => {
   it.effect("openThread: a defect shows the generic banner, even one carrying an expected error's sentence", () =>
     Effect.gen(function* () {
       const { manager } = yield* setup({
-        openThread: () => Effect.die(new CommandRejectedError({ reason: 'A sentence a defect must not show.' })),
+        openThread: () => Effect.die(new CommandRejectedError({ reason: 'busy' })),
       })
 
       const exit = yield* Effect.exit(manager.dispatch({ op: 'openThread', threadId: 'thr_1' }))

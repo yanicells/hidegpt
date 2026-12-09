@@ -129,7 +129,7 @@ describe('CommentsRail', () => {
     mount([
       approval({ id: 'f', suggestion: 'format', title: 'Allow read: ~/notes?', body: 'Asking for extra access.' }),
       approval({ id: 'r', suggestion: 'replace', title: 'Edit files?', body: 'Updating the outline.' }),
-      approval({ id: 'p', suggestion: 'add', title: 'Review the plan?', body: '1. Read the notes' }),
+      approval({ id: 'p', suggestion: 'add', title: 'Review the plan?', body: '1. Read the notes', plan: true }),
     ])
 
     expect(screen.getByTestId('approval-f')).toHaveTextContent(/Format: text$/)

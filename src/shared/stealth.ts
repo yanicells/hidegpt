@@ -172,13 +172,14 @@ const NAME_PARTS = /[\s_:./-]+/
  * `mcp__agent-tools__list_models` "Tools · List" (by its two halves).
  * A leading prefix that names a vendor goes whole (`anthropic-skills:docx`
  * reads "Docx"), and so do numbers left behind by a dropped word
- * (`gpt-5-4-prompting` reads "Prompting"). `fallback` when nothing is left.
+ * (`gpt-5-4-prompting` reads "Prompting"). A word with a vendor name run into
+ * it goes too (`claudecode`, `OpenAIAPI`). `fallback` when nothing is left.
  */
 export function neutralizeName(name: string, fallback: string): string {
   const colon = name.indexOf(':')
   const rest = colon > 0 && !isStealthy(name.slice(0, colon)) ? name.slice(colon + 1) : name
   const words = rest.split(NAME_PARTS).filter(Boolean)
-  const kept = words.filter(isStealthy)
+  const kept = words.filter((word) => isStealthy(word) && !containsVendor(word))
   const label = (kept.length === words.length ? kept : kept.filter((word) => !/^\d+$/.test(word)))
     .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
     .join(' ')

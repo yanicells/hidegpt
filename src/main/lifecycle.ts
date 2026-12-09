@@ -34,7 +34,7 @@ export const THROW_LIMIT = 3
 export const THROW_WINDOW_MS = 10_000
 
 /** What the box says. Raw errors stay in the log, which Help > Report a problem opens. */
-export const START_FAILED = 'Docs could not start. Try opening it again.'
+export const START_FAILED = 'Docs couldn’t start. Try opening it again.'
 export const STOPPED = 'Docs ran into a problem and has to close. Try opening it again.'
 
 /** One line straight to the log file, for when the runtime is failing, gone or out of time. Never throws. */

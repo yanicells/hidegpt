@@ -7,10 +7,10 @@ import {
   tick,
   until,
   type ContractDriver,
+  type KnownGaps,
   type PassthroughSource,
   type Received,
 } from '../provider/contract.testkit'
-import { fromLegacy } from '../provider/legacyEvents'
 import * as ClaudeAdapter from './ClaudeAdapter'
 import { assistantFrame, makeFakeClaude, resultFrame, streamEvent } from './FakeClaude'
 
@@ -123,7 +123,7 @@ const driver: ContractDriver = {
         return query
       },
     }
-    const session = yield* fromLegacy(ClaudeAdapter.make(() => Promise.resolve(sdk))).openSession
+    const session = yield* ClaudeAdapter.make(() => Promise.resolve(sdk)).openSession
     // As "new document" does: no title of its own, so Claude Code's summary names it (D5).
     const opened = yield* session.createThread({ cwd: '/tmp', projectId: null, title: null, settings: driver.settings })
 
@@ -186,7 +186,7 @@ const driver: ContractDriver = {
                 session_id: '',
               }),
             )
-            return { hidden: [BANNED_TOOL, BANNED_MCP, 'claude_server', 'openai_search'], kept: ['Files · lookup'] }
+            return { hidden: [BANNED_TOOL, BANNED_MCP, 'claude_server', 'openai_search'], kept: ['Files · Lookup'] }
           case 'requests':
             yield* ask(BANNED_REQUEST_TOOL, { command: 'ls' }, 'toolu_t', {
               title: `${marker} title`,
@@ -320,43 +320,7 @@ const driver: ContractDriver = {
   }),
 }
 
-/** What the legacy-wrapped adapter fails today. ARCH-4b deletes each entry as it fixes it (PAR-B). */
-contractSuite('Claude', driver, {
-  usage_limit: {
-    why: 'A 429 / `rate_limit` result is classed `usage_limit` now (#53), but the `rate_limit_event` reset time is not read (PAR-B item 5).',
-    fails: 'when the limit resets: expected null to be 1900000000000',
-  },
-  exit_mid_turn: {
-    why: 'Claude Code exiting mid-turn ends the turn as `unknown`, not `transport_error` (PAR-B item 5).',
-    fails: 'the turn ends as a lost connection',
-  },
-  respond_after_expiry: {
-    why: 'A permission request still open when its turn ends stays answerable, and the late reply reaches Claude Code.',
-    fails: "a reply to an expired request is refused: expected 'taken'",
-  },
-  foreign_terminal: {
-    why: "A background task's bookkeeping `result` ends the person's turn (PAR-B item 1, C-6).",
-    fails: "a terminal that is not this turn's leaves it running",
-  },
-  self_started_turn: {
-    why: 'Frames with no turn open start no turn, so the page never shows Working or Stop, and the answer streams outside any turn (PAR-B item 2, C-7).',
-    fails: 'a turn the provider starts itself shows as started',
-    stream: ['streamed with no turn open'],
-  },
-  subagent_outlives_stop: {
-    why: 'Stop interrupts the query but never calls `Query.stopTask` for a background task, as T3 Code does, so a backgrounded subagent keeps running (PAR-B).',
-    fails: 'Stop reaches the busy subagent',
-  },
-  passthrough_rejected: {
-    why: "Claude Code's refusal of a step before the turn (switching the model) is the banner (`errorDetail` returns the SDK error's message), and with no message its fallback names Claude. Owner: STL-1 / the errors cleanup.",
-    leaks: ['banned claude: banner: Claude Code could not do that.', 'banner: ZZPROV refused'],
-  },
-  passthrough_command: {
-    why: 'A model switch that never answers fails the send after 10 s with a sentence that names Claude (`providerLabel` in `ProviderTimeoutError.message`). Owner: STL-1.',
-    leaks: ['banned claude: banner: Claude did not answer in 10 s. Try again, or use Tools → Refresh.'],
-  },
-  title_stealth: {
-    why: 'A provider title with a banned word ("Claude Code session") reaches the page and window title. Owner: STL-1 (#59).',
-    fails: 'no title names a vendor or model',
-  },
-})
+/** Every scenario passes: PAR-B closed the gaps the legacy-wrapped adapter had. */
+const GAPS = {} satisfies KnownGaps
+
+contractSuite('Claude', driver, GAPS)

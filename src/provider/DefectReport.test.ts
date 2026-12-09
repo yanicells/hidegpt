@@ -5,7 +5,16 @@ import * as Logger from 'effect/Logger'
 import * as References from 'effect/References'
 
 import { describeFailure, errorLogFields, logDefects, reportDefect } from './DefectReport'
-import { CommandRejectedError, DEFECT_MESSAGE, ProcessExitedError, ProviderRequestError } from './errors'
+import { presentReport } from '../main/session/present'
+import { splitReport } from '../shared/report'
+import {
+  CommandRejectedError,
+  isRefusal,
+  ProcessExitedError,
+  ProviderNotReadyError,
+  ProviderRequestError,
+  Rejection,
+} from './errors'
 
 type Logged = { readonly level: string; readonly text: string }
 
@@ -21,23 +30,30 @@ const capturing = <A, E>(effect: Effect.Effect<A, E>) =>
     return { result, logged }
   })
 
-/** The banner sentence for the cause `effect` fails with, and what was logged. */
+/** The banner for the cause `effect` fails with (its sentence and report id), and what was logged. */
 const failWith = <E>(effect: Effect.Effect<unknown, E>) =>
   capturing(effect.pipe(Effect.as('no failure'), Effect.catchCause(describeFailure))).pipe(
-    Effect.map(({ result, logged }) => ({ message: result._tag === 'Success' ? result.value : 'failed', logged })),
+    Effect.map(({ result, logged }) => ({
+      ...splitReport(result._tag === 'Success' && typeof result.value !== 'string' ? presentReport(result.value) : ''),
+      logged,
+    })),
   )
 
+const DEFECT = 'Something went wrong. Docs saved a report.'
+
 describe('describeFailure', () => {
-  it.effect('keeps a tagged error’s sentence for the banner, but logs only its tag and operation', () =>
+  it.effect('words a tagged error by its tag, never its text, and logs its tag and operation under the shown id', () =>
     Effect.gen(function* () {
       const error = new ProviderRequestError({
         provider: 'codex',
         operation: 'turn/start',
         detail: 'invalid input: Prompt-81aa',
       })
-      const { message, logged } = yield* failWith(Effect.fail(error))
-      expect(message).toBe('invalid input: Prompt-81aa')
+      const { sentence, reportId, logged } = yield* failWith(Effect.fail(error))
+      expect(sentence).toBe('Docs couldn’t finish. Try again.')
+      expect(reportId).toMatch(/^[0-9a-f]{8}$/)
       expect(logged).toEqual([{ level: 'Warn', text: expect.stringContaining('"operation":"turn/start"') }])
+      expect(logged[0]!.text).toContain(`"reportId":"${reportId}"`)
       expect(logged[0]!.text).toContain('ProviderRequestError')
       expect(logged[0]!.text).not.toContain('Prompt-81aa')
     }),
@@ -45,20 +61,81 @@ describe('describeFailure', () => {
 
   it.effect('does not log a request that simply could not happen', () =>
     Effect.gen(function* () {
-      const { message, logged } = yield* failWith(
-        Effect.fail(new CommandRejectedError({ reason: 'Open a document first.' })),
+      const { sentence, reportId, logged } = yield* failWith(
+        Effect.fail(new CommandRejectedError({ reason: 'nothing_to_send' })),
       )
-      expect(message).toBe('Open a document first.')
+      expect([sentence, reportId]).toEqual(['There’s nothing to send.', null])
       expect(logged).toEqual([])
+    }),
+  )
+
+  it.effect('treats a provider refusal the person can fix like a rejection, and reports one that went wrong', () =>
+    Effect.gen(function* () {
+      const refusal = (reason: 'no_model' | 'busy' | 'answer_refused') =>
+        failWith(
+          Effect.fail(new ProviderRequestError({ provider: 'claude', operation: 'send', detail: reason, reason })),
+        )
+      const noModel = yield* refusal('no_model')
+      expect([noModel.sentence, noModel.reportId, noModel.logged]).toEqual(['Choose a text style first.', null, []])
+      // From an adapter, busy means main and the adapter disagree about the turn, so it is logged.
+      const busy = yield* refusal('busy')
+      expect(busy.reportId).toMatch(/^[0-9a-f]{8}$/)
+      const refused = yield* refusal('answer_refused')
+      expect(refused.reportId).toMatch(/^[0-9a-f]{8}$/)
+      expect(refused.logged).toEqual([
+        { level: 'Warn', text: expect.stringContaining(`"reportId":"${refused.reportId}"`) },
+      ])
+    }),
+  )
+
+  it('treats exactly these provider reasons as refusals the person can fix', () => {
+    const refusals = Rejection.literals.filter((reason) =>
+      isRefusal(new ProviderRequestError({ provider: 'codex', operation: 'send', detail: reason, reason })),
+    )
+    expect(refusals).toEqual([
+      'nothing_to_send',
+      'document_gone',
+      'stop_failed',
+      'needs_folder',
+      'needs_git_folder',
+      'sign_in_elsewhere',
+      'tools_in_terminal',
+      'attachment_unsupported',
+      'request_gone',
+      'no_model',
+      'open_elsewhere',
+      'sign_in_unsupported',
+    ])
+  })
+
+  it.effect('reuses a failed library’s report id for a command waiting on it, without logging again', () =>
+    Effect.gen(function* () {
+      const waiting = (reportId?: string) =>
+        failWith(
+          Effect.fail(
+            new ProviderNotReadyError({
+              provider: 'opencode',
+              detail: 'This account isn’t set up on this computer yet.',
+              ...(reportId ? { reportId } : {}),
+            }),
+          ),
+        )
+      expect(yield* waiting('3f2a9c1e')).toEqual({
+        sentence: 'This account isn’t set up on this computer yet.',
+        reportId: '3f2a9c1e',
+        logged: [],
+      })
+      expect((yield* waiting()).reportId).toBeNull()
     }),
   )
 
   it.effect('hides a defect’s raw text behind a plain sentence and logs the cause', () =>
     Effect.gen(function* () {
-      const { message, logged } = yield* failWith(
+      const { sentence, reportId, logged } = yield* failWith(
         Effect.die(new TypeError("Cannot read properties of undefined (reading 'id')")),
       )
-      expect(message).toBe(DEFECT_MESSAGE)
+      expect(sentence).toBe(DEFECT)
+      expect(reportId).toMatch(/^[0-9a-f]{8}$/)
       expect(logged).toEqual([{ level: 'Error', text: expect.stringContaining("reading 'id'") }])
     }),
   )
@@ -66,10 +143,11 @@ describe('describeFailure', () => {
   it.effect('reports a defect that arrives beside a tagged error, instead of showing only the tagged one', () =>
     Effect.gen(function* () {
       const tagged = new ProviderRequestError({ provider: 'codex', operation: 'turn/start', detail: 'Prompt-81aa' })
-      const { message, logged } = yield* failWith(
+      const { sentence, reportId, logged } = yield* failWith(
         Effect.failCause(Cause.combine(Cause.fail(tagged), Cause.die(new Error('bad frame')))),
       )
-      expect(message).toBe(DEFECT_MESSAGE)
+      expect(sentence).toBe(DEFECT)
+      expect(reportId).toMatch(/^[0-9a-f]{8}$/)
       expect(logged).toEqual([{ level: 'Error', text: expect.stringContaining('bad frame') }])
       expect(logged[0]!.text).not.toContain('Prompt-81aa')
     }),
@@ -77,10 +155,11 @@ describe('describeFailure', () => {
 
   it.effect('treats a rejected promise as a defect, not as a sentence to show', () =>
     Effect.gen(function* () {
-      const { message, logged } = yield* failWith(
+      const { sentence, reportId, logged } = yield* failWith(
         Effect.promise(() => Promise.reject(new Error('EACCES: /Users/x/images'))),
       )
-      expect(message).toBe(DEFECT_MESSAGE)
+      expect(sentence).toBe(DEFECT)
+      expect(reportId).toMatch(/^[0-9a-f]{8}$/)
       expect(logged).toEqual([{ level: 'Error', text: expect.stringContaining('EACCES') }])
     }),
   )

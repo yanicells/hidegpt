@@ -11,7 +11,7 @@ import { layerLoaders, notInThisBuild } from './ProviderRegistry'
 export const layer = layerLoaders({
   codex: async () => {
     const [{ make }, { makeDemoCodex }] = await Promise.all([import('../codex/CodexAdapter'), import('../codex/demo')])
-    return fromLegacy(make(makeDemoCodex().connect))
+    return make(makeDemoCodex().connect)
   },
   opencode: async () => {
     const [{ make }, { makeDemoOpenCode }] = await Promise.all([
@@ -27,7 +27,7 @@ export const layer = layerLoaders({
           import('../claude/demo'),
         ])
         const demo = makeDemoClaude()
-        return fromLegacy(make(() => Promise.resolve(demo.sdk)))
+        return make(() => Promise.resolve(demo.sdk))
       }
     : notInThisBuild,
 })

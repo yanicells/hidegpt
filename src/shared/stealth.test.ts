@@ -149,6 +149,10 @@ describe('neutralizeName', () => {
     ['anthropic-skills:docx', 'Docx'],
     ['codex:gpt-5-4-prompting', 'Prompting'],
     ['week-3-notes', 'Week 3 Notes'],
+    // A vendor run into another word takes the word with it.
+    ['claudecode_search', 'Search'],
+    ['OpenAIAPI_ask', 'Ask'],
+    ['Maintainers_Botanical', 'Maintainers Botanical'],
   ])('%s reads %s', (name, label) => {
     expect(neutralizeName(name, 'fallback')).toBe(label)
   })

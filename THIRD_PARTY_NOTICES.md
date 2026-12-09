@@ -44,13 +44,15 @@ Adapted from T3 Code commits 8a14762c and 5c6f2f12; each item says which.
     `apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts`;
     `apps/server/src/provider/codexUsageLimits.ts`), MCP elicitation app names
     and replies, including the one-time choice picked on Allow
-    (`apps/server/src/provider/CodexMcpElicitation.ts`), and
-    MCP tool titles (`apps/server/src/provider/CodexToolPresentation.ts`), from
-    commit 5c6f2f12.
+    (`apps/server/src/provider/CodexMcpElicitation.ts`),
+    MCP tool titles (`apps/server/src/provider/CodexToolPresentation.ts`), and
+    the managed sharing error codes (`apps/server/src/provider/CodexManagedErrors.ts`),
+    from commit 5c6f2f12.
   - `src/codex/CodexAdapter.ts`: subagent threads linked to their parent, with
     their requests and Stop routed to the document that started them, a stopped
-    document's end held until its subagents end, and a turn's failure kept with
-    that turn, from `CodexAdapterV2.ts` (commit 5c6f2f12).
+    document's end held until its subagents end, a turn's failure kept with
+    that turn, and the notifications it opts out of in `initialize`
+    (`optOutNotificationMethods`), from `CodexAdapterV2.ts` (commit 5c6f2f12).
   - `src/opencode/OpenCodeAdapter.ts`: message ids in OpenCode's format
     (`makeMessageIds`) and a set of busy sessions like `busySessionIds`, used
     here so a repeated busy status starts no new turn, both from
@@ -67,11 +69,25 @@ Adapted from T3 Code commits 8a14762c and 5c6f2f12; each item says which.
     capabilities probe that sends no prompt, and approvals as one Deferred per
     request, from `apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts`
     and `apps/server/src/provider/ClaudeProvider.ts` (commit 8a14762c).
-  - `src/claude/mapping.ts`: `isSignedIn` and `resultError`, from the same two
-    files (commit 8a14762c).
+  - `src/claude/ClaudeAdapter.ts` (commit 5c6f2f12): permission replies tied to
+    their tool call (`decisionOf`, from `permissionResultFromDecision`), stopping
+    a stopped turn's background tasks with `stopTask`, closing the query after
+    the interrupt of a Stop sent before Claude Code began answering, adopting a
+    turn Claude Code starts on its own (a background task waking it), refusing
+    a picture type Claude can't read before sending
+    (`SUPPORTED_CLAUDE_IMAGE_MIME_TYPES`), and naming a new session through the
+    query's title, from
+    `apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts`.
+  - `src/claude/mapping.ts`: `isSignedIn`, from the same two files (commit
+    8a14762c); `resultOutcome` and `isForeignResult` (commit 5c6f2f12), from
+    `terminalStatusFromResult`, `terminalResultError`,
+    `isClaudeResultForOtherTurn` and `isClaudeEmptyTaskNotificationSuccess`, and
+    the retry, compaction and usage-limit notices in `readMessage`, from its
+    `api_retry`, `compact_boundary` and `rate_limit_event` handling, in
+    `apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts`.
   - Tool kinds and failure classes (commit 5c6f2f12): `toolKind` in
     `src/claude/mapping.ts` (`CLAUDE_KNOWN_TOOL_CLASSIFICATIONS`) and the
-    `<synthetic>` notice and `[ede_diagnostic]` handling in `resultError`, from
+    `<synthetic>` notice and `[ede_diagnostic]` handling in `resultOutcome`, from
     `apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts`; `toolKind`
     and `readOutput` in `src/opencode/mapping.ts`, from
     `packages/provider-opencode/src/server/toolItems.ts`, and its permission
@@ -247,10 +263,22 @@ Adapted from T3 Code commits 8a14762c and 5c6f2f12; each item says which.
     `packages/provider-core/src/server/ProviderAdapter.ts` and the failure
     classes of `packages/contracts/src/orchestrationV2.ts`;
     `src/provider/failure.ts`, redaction and bounding from
-    `packages/provider-core/src/server/failure.ts`; and
+    `packages/provider-core/src/server/failure.ts`; the typed refusal reasons
+    (`Rejection` in `src/provider/errors.ts`) and the curated page sentence for
+    every error (`presentError` in `src/main/session/present.ts`), never the
+    provider's own text, from that file's `ProviderAdapterFailureReason` and
+    `curatedCauseMessages`; Codex's writer-conflict check (`isWriterConflict` in
+    `src/codex/mapping.ts`) from `isCodexActiveWriterError` in
+    `apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts`; and
     `src/provider/turnTracker.ts`, the pending-turn registration (`pendingRootTurns`,
     `registerRootTurn`) from
-    `apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts`.
+    `apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts`, and stopping a
+    native turn that starts after its send was given up, from
+    `apps/server/src/orchestration-v2/ProviderTurnStartService.ts`;
+    `src/provider/turnGate.ts`, pairing a Stop with its send by turn id and ending
+    a send that a Stop caught before its provider start, from
+    `ProviderTurnStartService.ts` (`shouldStartProviderTurn`) and
+    `RunExecutionService.ts`.
   - `src/main/loginShellPath.ts`: reading PATH from the login shell between
     markers (`-ilc`, a detached probe with a timeout, clearing a DEBUG trap),
     trying the shell candidates in order, merging it ahead of the inherited

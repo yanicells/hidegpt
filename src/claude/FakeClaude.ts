@@ -36,6 +36,8 @@ export type FakeClaudeOptions = {
   readonly hangInit?: boolean
   /** `interrupt()` never answers. */
   readonly hangInterrupt?: boolean
+  /** `setModel()` refuses every switch, as Claude Code does for a model the account can't use. */
+  readonly refuseModel?: boolean
   /**
    * A harmless command that stands in for the Claude Code CLI: when Docs passes
    * `spawnClaudeCodeProcess`, each query starts it through that hook, as the SDK does.
@@ -317,7 +319,7 @@ export function makeFakeClaude(options: FakeClaudeOptions = {}): FakeClaude {
       },
       setModel: (model?: string) => {
         fake.calls.push(`setModel:${model}`)
-        return Promise.resolve()
+        return options.refuseModel ? Promise.reject(new Error('That model is not available')) : Promise.resolve()
       },
       applyFlagSettings: (settings: { effortLevel?: string | null }) => {
         fake.calls.push(`effort:${settings.effortLevel}`)
@@ -338,6 +340,10 @@ export function makeFakeClaude(options: FakeClaudeOptions = {}): FakeClaude {
           )
         }
         return Promise.resolve(undefined)
+      },
+      stopTask: (taskId: string) => {
+        fake.calls.push(`stopTask:${taskId}`)
+        return Promise.resolve()
       },
       close: () => {
         fake.closed = true

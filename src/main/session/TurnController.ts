@@ -13,7 +13,7 @@ import * as SubscriptionRef from 'effect/SubscriptionRef'
 import type { Command } from '../../shared/contracts'
 import type { ProviderId } from '../../shared/model'
 import { errorLogFields } from '../../provider/DefectReport'
-import { CommandRejectedError, type ProviderError, ProviderNotReadyError } from '../../provider/errors'
+import { CommandRejectedError, type ProviderError, ProviderNotReadyError, type Rejection } from '../../provider/errors'
 import type { RequestStatus, TurnId, UserItem } from '../../provider/events'
 import { observed, undoOnFailure } from '../../provider/observed'
 import type { ProviderSession, TurnSettings } from '../../provider/ProviderAdapter'
@@ -31,7 +31,7 @@ import * as S from './state'
  * - Opening a turn is one state write that checks no turn is open, opens it
  *   and adds the echo, so two sends can never both pass the check.
  * - Stop is answered. A refused stop restores the turn and fails the command
- *   with `STOP_FAILED`; the provider's text goes to the log only. Otherwise
+ *   with the `stop_failed` rejection; the provider's text goes to the log only. Otherwise
  *   (accepted, unanswered or timed out) the turn waits `STOP_SETTLE` from the
  *   click for the provider's terminal. Past that it ends here as interrupted
  *   and the document re-reads on its next open, since the provider's work may
@@ -79,19 +79,16 @@ export type Target = { readonly provider: ProviderId; readonly threadId: string 
 
 type TurnError = ProviderError | CommandRejectedError
 
-const rejected = (reason: string) => new CommandRejectedError({ reason })
-const GONE = 'That document is no longer open.'
-/** The page's sentence for any stop that failed. The tool's own text only goes to the log. */
-export const STOP_FAILED = 'Docs could not stop this. Try again.'
+const rejected = (reason: Rejection) => new CommandRejectedError({ reason })
 
 /**
  * A stop that failed: logged by its fields (never its sentence, which can be the tool's own
- * text or name it), then a fixed rejection. A rejection, so the IPC boundary does not log it again.
+ * text or name it), then a fixed rejection (`stop_failed`). A rejection, so the IPC boundary does not log it again.
  */
 const stopFailed = (error: ProviderError) =>
   Effect.logWarning('Stop refused').pipe(
     Effect.annotateLogs(errorLogFields(error)),
-    Effect.andThen(Effect.fail(rejected(STOP_FAILED))),
+    Effect.andThen(Effect.fail(rejected('stop_failed'))),
   )
 
 /** The named runtime, or the rejection the renderer shows when it is gone. */
@@ -101,7 +98,7 @@ export const runtimeOf = (
 ): Effect.Effect<S.ThreadRuntime, CommandRejectedError> =>
   Effect.flatMap(SubscriptionRef.get(state), (current) => {
     const runtime = current.runtimes.get(S.keyOf(target.provider, target.threadId))
-    return runtime ? Effect.succeed(runtime) : Effect.fail(rejected(GONE))
+    return runtime ? Effect.succeed(runtime) : Effect.fail(rejected('document_gone'))
   })
 
 export interface TurnControllerOptions {
@@ -119,7 +116,15 @@ export interface TurnController {
 }
 
 /** What a turn-opening write decided: the settings to send with, or why not. */
-type Opened = { readonly ok: true; readonly settings: TurnSettings } | { readonly ok: false; readonly reason: string }
+type Opened =
+  | { readonly ok: true; readonly settings: TurnSettings }
+  | { readonly ok: false; readonly reason: Rejection }
+
+/** Whether anything followed the question `clientId` on the page: the provider began answering it. */
+const answered = (items: ReadonlyArray<{ readonly id: string }>, clientId: string): boolean => {
+  const at = items.findIndex((entry) => entry.id === clientId)
+  return at !== -1 && at < items.length - 1
+}
 
 export const make = (options: TurnControllerOptions): Effect.Effect<TurnController, never, Scope.Scope> =>
   Effect.gen(function* () {
@@ -137,7 +142,7 @@ export const make = (options: TurnControllerOptions): Effect.Effect<TurnControll
         const images = command.images ?? []
         const skills = (yield* SubscriptionRef.get(state)).libraries[provider].skills
         const skill = command.skill ? (skills.find((item) => item.name === command.skill) ?? null) : null
-        if (!text && images.length === 0 && !skill) return yield* Effect.fail(rejected('There is nothing to send.'))
+        if (!text && images.length === 0 && !skill) return yield* Effect.fail(rejected('nothing_to_send'))
         const session = yield* options.ready(provider)
         const clientId = session.messageId()
         // The turn's app id: every event for this turn carries it, so nothing from another turn can end it.
@@ -153,9 +158,9 @@ export const make = (options: TurnControllerOptions): Effect.Effect<TurnControll
         // The check and the write are one step: a second send in the same tick sees this turn.
         const opened = yield* SubscriptionRef.modify(state, (current): readonly [Opened, S.State] => {
           const runtime = current.runtimes.get(key)
-          if (!runtime) return [{ ok: false, reason: GONE }, current]
+          if (!runtime) return [{ ok: false, reason: 'document_gone' }, current]
           if (runtime.turn) {
-            return [{ ok: false, reason: 'Wait for the current answer to finish, or stop it first.' }, current]
+            return [{ ok: false, reason: 'busy' }, current]
           }
           const next = S.updateRuntime(current, key, (item) => ({
             ...item,
@@ -178,7 +183,8 @@ export const make = (options: TurnControllerOptions): Effect.Effect<TurnControll
         }
         yield* session.send(threadId, turnId, { text, images, skill, clientId }, opened.settings, { stopped }).pipe(
           // A turn the stop deadline already settled keeps its question: the page showed it as
-          // asked and stopped, and the provider may still have run it.
+          // asked and stopped, and the provider may still have run it. So does one the provider
+          // began answering before the send was given up: the answer stays, so the question does.
           undoOnFailure(() =>
             update((current) =>
               S.updateRuntime(current, key, (item) =>
@@ -187,7 +193,9 @@ export const make = (options: TurnControllerOptions): Effect.Effect<TurnControll
                   : {
                       ...item,
                       turn: item.turn?.id === turnId ? null : item.turn,
-                      items: item.items.filter((entry) => entry.id !== clientId),
+                      items: answered(item.items, clientId)
+                        ? item.items
+                        : item.items.filter((entry) => entry.id !== clientId),
                     },
               ),
             ),

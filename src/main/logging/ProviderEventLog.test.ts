@@ -11,7 +11,6 @@ import * as Stream from 'effect/Stream'
 import * as CodexAdapter from '../../codex/CodexAdapter'
 import { makeFakeCodex } from '../../codex/FakeCodex'
 import type { Failure, Item } from '../../provider/events'
-import { fromLegacy } from '../../provider/legacyEvents'
 import { isThreadEvent, type AdapterEvent } from '../../provider/ProviderAdapter'
 import { layerAdapters } from '../ProviderRegistry'
 import * as Manager from '../ProviderSessionManager'
@@ -165,7 +164,7 @@ describe('ProviderEventLog', () => {
       yield* Effect.gen(function* () {
         const peer = makeFakeCodex({ reply: () => 'Answer-7c1e chlorophyll absorbs red light.' })
         const manager = yield* Manager.make({ defaultCwd: () => '/tmp/docs', openExternal: () => Effect.void }).pipe(
-          Effect.provide(layerAdapters({ codex: fromLegacy(CodexAdapter.make(peer.connect)) })),
+          Effect.provide(layerAdapters({ codex: CodexAdapter.make(peer.connect) })),
         )
         yield* manager.start('codex')
         yield* manager.dispatch({ op: 'openThread', threadId: 'thr_1' })

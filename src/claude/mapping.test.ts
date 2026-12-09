@@ -1,17 +1,23 @@
 import type { SDKResultMessage, SDKSessionInfo, SessionMessage } from '@anthropic-ai/claude-agent-sdk'
 import { describe, expect, it } from 'vitest'
 
+import { presentItem } from '../main/session/present'
 import type { Block } from '../shared/model'
 import { assistantFrame, resultFrame, streamEvent } from './FakeClaude'
 import {
-  blocksFromSessionMessages,
   emptyStreamState,
-  permissionBlock,
+  isForeignResult,
+  itemsFromSessionMessages,
+  permissionRequest,
   readMessage,
-  resultError,
+  resultOutcome,
   sessionTitle,
   toDoc,
 } from './mapping'
+
+/** A transcript as the page shows it. */
+const blocksFromSessionMessages = (messages: ReadonlyArray<SessionMessage>): Block[] =>
+  itemsFromSessionMessages(messages).map(presentItem)
 
 const assistant = (uuid: string, message: unknown): SessionMessage => ({
   type: 'assistant',
@@ -22,7 +28,7 @@ const assistant = (uuid: string, message: unknown): SessionMessage => ({
   message,
 })
 
-describe('blocksFromSessionMessages', () => {
+describe('itemsFromSessionMessages', () => {
   it('keeps a block whose other fields have unexpected types, and skips only blocks without a type', () => {
     const blocks = blocksFromSessionMessages([
       assistant('a1', {
@@ -41,7 +47,7 @@ describe('blocksFromSessionMessages', () => {
     ])
   })
 
-  it('shows a failed tool in Docs’ words, never its error text or a connected app’s name', () => {
+  it('shows a failed tool in Docs’ words, never its error text or a connected app’s raw name', () => {
     const blocks = blocksFromSessionMessages([
       assistant('a1', {
         content: [
@@ -65,16 +71,16 @@ describe('blocksFromSessionMessages', () => {
     ])
     expect(blocks).toEqual([
       { kind: 'callout', id: 'toolu_1', title: 'A command didn’t finish', body: 'ls /root' },
-      { kind: 'callout', id: 'toolu_2', title: 'A connected app didn’t respond', body: '' },
+      { kind: 'callout', id: 'toolu_2', title: 'Notion · X didn’t respond', body: '' },
     ])
   })
 })
 
-describe('permissionBlock', () => {
+describe('permissionRequest', () => {
   it('shows the same one field a callout does, so a subtask card never shows its brief', () => {
     const card = (tool: string, input: Record<string, unknown>) => {
-      const { title, body } = permissionBlock('approval-1', tool, input)
-      return [title, body]
+      const block = presentItem(permissionRequest('approval-1', tool, input))
+      return block.kind === 'approval' ? [block.title, block.body] : []
     }
     expect(card('Task', { prompt: 'Search the repo for the grading rubric' })).toEqual(['Allow this step?', ''])
     expect(card('Agent', { description: 'Find readings', prompt: 'Search the repo' })).toEqual([
@@ -94,7 +100,7 @@ const user = (uuid: string, message: unknown): SessionMessage => ({
   message,
 })
 
-describe('blocksFromSessionMessages with Claude Code notices', () => {
+describe('itemsFromSessionMessages with Claude Code notices', () => {
   it('reopens a transcript without the notices Claude Code wrote as assistant messages', () => {
     const blocks = blocksFromSessionMessages([
       assistant('a1', {
@@ -137,20 +143,20 @@ describe('tool callouts', () => {
     [
       'mcp__claude_ai_Notion__notion-search',
       { query: 'notes', filters: { a: 1 } },
-      'Notion · notion search',
-      'Notion · notion search',
+      'Notion · Notion Search',
+      'Notion · Notion Search',
       'notes',
     ],
-    ['mcp__claude__claude_search', { query: 'notes' }, 'A connected app · search', 'A connected app · search', 'notes'],
+    ['mcp__claude__claude_search', { query: 'notes' }, 'A connected app · Search', 'A connected app · Search', 'notes'],
     // Banned words hide in digits and capitals too; a part that carries one is dropped whole.
-    ['mcp__gpt5__x', {}, 'A connected app · x', 'A connected app · x', ''],
-    ['mcp__ChatGPTPlus__GPT4o_run', {}, 'A connected app · run', 'A connected app · run', ''],
+    ['mcp__gpt5__x', {}, 'A connected app · X', 'A connected app · X', ''],
+    ['mcp__ChatGPTPlus__GPT4o_run', {}, 'A connected app · Run', 'A connected app · Run', ''],
     ['mcp__srv__AIsearch', {}, 'Srv', 'Srv', ''],
     ['mcp__myBot__findTokens', {}, 'A connected app', 'A connected app', ''],
-    ['mcp__Maintainers__Botanical_list', {}, 'Maintainers · Botanical list', 'Maintainers · Botanical list', ''],
+    ['mcp__Maintainers__Botanical_list', {}, 'Maintainers · Botanical List', 'Maintainers · Botanical List', ''],
     // A vendor name run into another word is dropped from a tool name too.
-    ['mcp__claudecode__search', {}, 'A connected app · search', 'A connected app · search', ''],
-    ['mcp__docs__OpenAIAPI_ask', {}, 'Docs · ask', 'Docs · ask', ''],
+    ['mcp__claudecode__search', {}, 'A connected app · Search', 'A connected app · Search', ''],
+    ['mcp__docs__OpenAIAPI_ask', {}, 'Docs · Ask', 'Docs · Ask', ''],
     ['SomeNewTool', { flag: true, nested: { a: 1 } }, 'Doing a step', 'Did a step', ''],
   ]
   const hidden = ['TodoWrite', 'TaskStop', 'ToolSearch', 'SendMessage', 'Monitor', 'AskUserQuestion', 'ExitPlanMode']
@@ -229,37 +235,45 @@ describe('readMessage with a Claude Code notice', () => {
       error: 'overloaded',
     } as never
     expect(readMessage(state, synthetic)).toEqual([])
-    expect(readMessage(state, resultFrame({ is_error: true, result: 'API Error: 529 overloaded' }))).toEqual([
+    expect(resultOutcome(state, resultFrame({ is_error: true, result: 'API Error: 529 overloaded' }) as never)).toEqual(
       {
-        type: 'result',
+        status: 'failed',
         failure: { class: 'provider_error', detail: 'API Error: 529 overloaded', retryable: true, resetAt: null },
       },
-    ])
+    )
   })
 })
 
 const result = (fields: Partial<SDKResultMessage>): SDKResultMessage =>
   ({ type: 'result', subtype: 'success', is_error: true, result: '', terminal_reason: undefined, ...fields }) as never
 
-describe('resultError', () => {
+/** The failure of a result, after a turn whose last Claude Code notice had `notice` as its error. */
+const failureOf = (message: SDKResultMessage, notice: string | null = null) => {
+  const state = emptyStreamState()
+  state.notice = notice as never
+  return resultOutcome(state, message).failure
+}
+const statusOf = (message: SDKResultMessage) => resultOutcome(emptyStreamState(), message).status
+
+describe('resultOutcome', () => {
   it('classes a failed turn and keeps the provider text only as detail, without diagnostics', () => {
-    expect(resultError(result({ result: 'API Error: 429\n[ede_diagnostic] x' }), 'rate_limit')).toEqual({
+    expect(failureOf(result({ result: 'API Error: 429\n[ede_diagnostic] x' }), 'rate_limit')).toEqual({
       class: 'usage_limit',
       detail: 'API Error: 429',
       retryable: false,
       resetAt: null,
     })
     const kinds = [
-      resultError(result({ api_error_status: 429 })),
-      resultError(result({}), 'authentication_failed'),
-      resultError(result({ api_error_status: 403 })),
-      resultError(result({ api_error_status: 529 })),
-      resultError(result({}), 'overloaded'),
-      resultError(result({}), 'invalid_request'),
-      resultError(result({ terminal_reason: 'prompt_too_long' })),
-      resultError(result({ terminal_reason: 'blocking_limit' })),
-      resultError(result({ subtype: 'error_max_budget_usd', errors: [] } as never)),
-      resultError(result({ subtype: 'error_max_turns', errors: [] } as never)),
+      failureOf(result({ api_error_status: 429 })),
+      failureOf(result({}), 'authentication_failed'),
+      failureOf(result({ api_error_status: 403 })),
+      failureOf(result({ api_error_status: 529 })),
+      failureOf(result({}), 'overloaded'),
+      failureOf(result({}), 'invalid_request'),
+      failureOf(result({ terminal_reason: 'prompt_too_long' })),
+      failureOf(result({ terminal_reason: 'blocking_limit' })),
+      failureOf(result({ subtype: 'error_max_budget_usd', errors: [] } as never)),
+      failureOf(result({ subtype: 'error_max_turns', errors: [] } as never)),
     ].map((failure) => failure?.class)
     expect(kinds).toEqual([
       'usage_limit',
@@ -275,12 +289,31 @@ describe('resultError', () => {
     ])
   })
 
-  it('reports nothing for a finished or stopped turn', () => {
-    expect(resultError(result({ is_error: false }))).toBeUndefined()
-    expect(resultError(result({ terminal_reason: 'aborted_streaming' }))).toBeUndefined()
-    expect(
-      resultError(result({ subtype: 'error_during_execution', errors: ['Request interrupted'] } as never)),
-    ).toBeUndefined()
+  it('ends a turn as T3 Code does: aborts as stopped, API failures reported as success as failed', () => {
+    expect(statusOf(result({ is_error: false }))).toBe('completed')
+    expect(statusOf(result({ terminal_reason: 'aborted_streaming' }))).toBe('interrupted')
+    expect(statusOf(result({ terminal_reason: 'aborted_tools', is_error: false }))).toBe('interrupted')
+    expect(statusOf(result({ subtype: 'error_during_execution', errors: ['Request interrupted'] } as never))).toBe(
+      'interrupted',
+    )
+    expect(statusOf(result({ is_error: false, api_error_status: 529 }))).toBe('failed')
+    expect(statusOf(result({ is_error: false, terminal_reason: 'model_error' }))).toBe('failed')
+    expect(failureOf(result({ is_error: false }))).toBeNull()
+  })
+})
+
+describe('isForeignResult', () => {
+  it("drops a result naming other prompts, or a background task's empty bookkeeping", () => {
+    const echo = (uuids: string[]) =>
+      result({ is_error: false, user_message_uuids: uuids, user_message_uuid: uuids.at(-1) } as never)
+    expect(isForeignResult(echo(['p0', 'p1']), 'p1')).toBe(false)
+    expect(isForeignResult(echo(['p0']), 'p1')).toBe(true)
+    // A turn Claude Code started itself has no prompt of Docs' to match.
+    expect(isForeignResult(echo(['p0']), null)).toBe(false)
+    const task = { is_error: false, origin: { kind: 'task-notification' }, num_turns: 0 } as never
+    expect(isForeignResult(result(task), 'p1')).toBe(true)
+    expect(isForeignResult(result({ ...(task as object), num_turns: 1 } as never), 'p1')).toBe(false)
+    expect(isForeignResult(result({ is_error: false }), 'p1')).toBe(false)
   })
 })
 
@@ -302,6 +335,10 @@ describe('document titles', () => {
   it('takes the custom title (a /rename, or a title Claude wrote)', () => {
     expect(sessionTitle(info({ customTitle: 'Bio essay', summary: 'Bio essay' }))).toBe('Bio essay')
     expect(toDoc(info({ customTitle: 'Bio essay' })).name).toBe('Bio essay')
+  })
+
+  it('lists a session started in the terminal by its first prompt’s first line', () => {
+    expect(toDoc(info({ firstPrompt: `${prompt}\n\nUse these sources:\n- a` })).preview).toBe(prompt)
   })
 
   it('never names a document after a later prompt, which the SDK reports as its summary', () => {

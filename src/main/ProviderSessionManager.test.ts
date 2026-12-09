@@ -15,19 +15,19 @@ import { makeFakeClaude } from '../claude/FakeClaude'
 import * as CodexAdapter from '../codex/CodexAdapter'
 import { agentItem, makeFakeCodex, rpcFailure, stubTurn, userItem, type FakeCodexOptions } from '../codex/FakeCodex'
 import { describeFailure } from '../provider/DefectReport'
-import { ProviderTimeoutError } from '../provider/errors'
-import { fromLegacy, type LegacyProviderAdapter } from '../provider/legacyEvents'
+import { ProviderRequestError, ProviderTimeoutError } from '../provider/errors'
+import type { ProviderAdapter } from '../provider/ProviderAdapter'
 import type { Snapshot } from '../shared/model'
 import { layerAdapters, layerLoaders } from './ProviderRegistry'
 import * as Manager from './ProviderSessionManager'
-import { STOP_FAILED } from './session/TurnController'
+import { presentReport } from './session/present'
 
 /**
  * The session manager over the real Codex adapter and the in-process Codex
  * peer: only the process boundary is fake, so these cover the same paths the
  * app runs (T3 Code's replay-fixture approach).
  */
-const setup = (options: FakeCodexOptions = {}, others: { claude?: LegacyProviderAdapter } = {}) =>
+const setup = (options: FakeCodexOptions = {}, others: { claude?: ProviderAdapter } = {}) =>
   Effect.gen(function* () {
     const peer = makeFakeCodex(options)
     const opened: string[] = []
@@ -37,8 +37,8 @@ const setup = (options: FakeCodexOptions = {}, others: { claude?: LegacyProvider
     }).pipe(
       Effect.provide(
         layerAdapters({
-          codex: fromLegacy(CodexAdapter.make(peer.connect)),
-          ...(others.claude ? { claude: fromLegacy(others.claude) } : {}),
+          codex: CodexAdapter.make(peer.connect),
+          ...(others.claude ? { claude: others.claude } : {}),
         }),
       ),
     )
@@ -90,16 +90,14 @@ const brokenOnce = (peer: ReturnType<typeof makeFakeCodex>, method: string, key:
   let broken = true
   const poison = <T extends object>(name: string, params: T) =>
     name === method && broken ? ((broken = false), throwingOn(params, key, message)) : params
-  return fromLegacy(
-    CodexAdapter.make(
-      Effect.map(peer.connect, (client): CodexAdapter.Client => ({
-        ...client,
-        handleServerNotification: (name, handler) =>
-          client.handleServerNotification(name, (params) => handler(poison(name, params))),
-        handleServerRequest: (name, handler) =>
-          client.handleServerRequest(name, (params) => handler(poison(name, params))),
-      })),
-    ),
+  return CodexAdapter.make(
+    Effect.map(peer.connect, (client): CodexAdapter.Client => ({
+      ...client,
+      handleServerNotification: (name, handler) =>
+        client.handleServerNotification(name, (params) => handler(poison(name, params))),
+      handleServerRequest: (name, handler) =>
+        client.handleServerRequest(name, (params) => handler(poison(name, params))),
+    })),
   )
 }
 const countCalls = (peer: { calls: ReadonlyArray<{ method: string }> }, method: string) =>
@@ -145,7 +143,7 @@ describe('ProviderSessionManager', () => {
       yield* TestClock.adjust('2 hours')
       yield* manager.dispatch({ op: 'openThread', threadId: 'thr_1' })
       const approval = (yield* manager.snapshot).blocks.find((block) => block.kind === 'approval')
-      expect(approval).toMatchObject({ title: 'Run command?', body: 'ls', resolved: null })
+      expect(approval).toMatchObject({ title: 'Suggested command', body: 'ls', resolved: null })
 
       yield* manager.dispatch({
         op: 'resolveApproval',
@@ -282,7 +280,7 @@ describe('ProviderSessionManager', () => {
     Effect.gen(function* () {
       const peer = makeFakeCodex({ reply: null })
       const replyGate = yield* Deferred.make<void>()
-      const codex = fromLegacy(CodexAdapter.make(peer.connect))
+      const codex = CodexAdapter.make(peer.connect)
       const manager = yield* Manager.make({ defaultCwd: () => '/tmp/docs', openExternal: () => Effect.void }).pipe(
         Effect.provide(
           layerAdapters({
@@ -322,7 +320,9 @@ describe('ProviderSessionManager', () => {
       yield* manager.dispatch({ op: 'interrupt', ...doc('thr_1') })
       yield* until(manager, (snapshot) => !snapshot.streaming)
       yield* Deferred.succeed(replyGate, undefined)
-      yield* Fiber.join(replying)
+      // Codex already got a decline when the turn ended, so the late reply is refused.
+      const refused = yield* Effect.flip(Fiber.join(replying))
+      expect(refused.message).toBe('This suggestion is no longer waiting for an answer.')
       expect((yield* manager.snapshot).blocks.find((block) => block.kind === 'approval')).toMatchObject({
         resolved: 'skipped',
         pending: false,
@@ -355,6 +355,48 @@ describe('ProviderSessionManager', () => {
     }),
   )
 
+  it.effect('a document list that fails says so in Docs’ words, with the report id its log line carries', () =>
+    Effect.gen(function* () {
+      const { manager } = yield* setup({
+        handlers: { 'thread/list': () => Effect.fail(rpcFailure('ZZPROV listing failed')) },
+      })
+      const { error } = yield* until(manager, (snapshot) => snapshot.error !== null)
+      expect(error).toMatch(/^Docs couldn’t finish\. Try again\. \(Report [0-9a-f]{8}\)$/)
+      expect(error).not.toContain('ZZPROV')
+    }),
+  )
+
+  it.effect('a library that cannot connect says so, and a command waiting on it reads the same sentence', () =>
+    Effect.gen(function* () {
+      const codex = CodexAdapter.make(makeFakeCodex().connect)
+      const refusing: ProviderAdapter = {
+        ...codex,
+        openSession: Effect.fail(
+          new ProviderRequestError({ provider: 'codex', operation: 'initialize', detail: 'ZZPROV refused' }),
+        ),
+      }
+      const manager = yield* Manager.make({ defaultCwd: () => '/tmp/docs', openExternal: () => Effect.void }).pipe(
+        Effect.provide(layerAdapters({ codex: refusing })),
+      )
+      yield* manager.start('codex')
+      const { error } = yield* until(manager, (snapshot) => snapshot.status === 'error')
+      expect(error).toMatch(/^Docs couldn’t connect\. Try again\. \(Report [0-9a-f]{8}\)$/)
+      // An adapter's notice on the banner never becomes the command's sentence.
+      yield* manager.notify('ZZPROV notice')
+      const exit = yield* Effect.exit(manager.dispatch({ op: 'openThread', threadId: 'thr_1' }))
+      if (Exit.isSuccess(exit)) return expect.fail('opening a document on a library that cannot connect succeeded')
+      const banner = presentReport(yield* describeFailure(exit.cause))
+      expect(banner).toMatch(/^Docs couldn’t connect\. Try again\. \(Report [0-9a-f]{8}\)$/)
+      // The command connects again, which fails under a new id. A command that leaves the banner alone
+      // shows that banner's id, so "Details" leads to the log line with the cause.
+      const created = yield* Effect.exit(manager.dispatch({ op: 'newDocument', projectId: null }))
+      if (Exit.isSuccess(created)) return expect.fail('a new document on a library that cannot connect succeeded')
+      const { error: shown } = yield* manager.snapshot
+      expect(shown).toMatch(/\(Report [0-9a-f]{8}\)$/)
+      expect(presentReport(yield* describeFailure(created.cause))).toBe(shown)
+    }),
+  )
+
   it.effect('a send the provider refuses frees the document and drops the echo', () =>
     Effect.gen(function* () {
       const { manager } = yield* setup({ handlers: { 'turn/start': () => Effect.fail(rpcFailure('busy')) } })
@@ -365,6 +407,49 @@ describe('ProviderSessionManager', () => {
     }),
   )
 
+  it.effect('a send given up after its answer began keeps the question beside the partial answer', () =>
+    Effect.gen(function* () {
+      const codex: { peer?: ReturnType<typeof makeFakeCodex> } = {}
+      // Codex starts the turn and begins answering, but its reply to turn/start never comes.
+      const { peer, manager } = yield* setup({
+        reply: null,
+        handlers: {
+          'turn/start': () =>
+            Effect.gen(function* () {
+              const peer = codex.peer!
+              yield* peer.notify('turn/started', { threadId: 'thr_1', turn: stubTurn('turn_1', [], 'inProgress') })
+              yield* peer.notify('item/agentMessage/delta', {
+                threadId: 'thr_1',
+                turnId: 'turn_1',
+                itemId: 'a1',
+                delta: 'Partly',
+              })
+              return yield* Effect.never
+            }),
+        },
+      })
+      codex.peer = peer
+      yield* manager.dispatch({ op: 'openThread', threadId: 'thr_1' })
+      const sending = yield* Effect.forkScoped(
+        Effect.exit(manager.dispatch({ op: 'send', ...doc('thr_1'), text: 'Hi' })),
+      )
+      yield* until(manager, (snapshot) => snapshot.streaming)
+      yield* settle
+      yield* TestClock.adjust('61 seconds')
+      expect(Exit.isFailure(yield* Fiber.join(sending))).toBe(true)
+      yield* settle
+      const snapshot = yield* manager.snapshot
+      expect(snapshot.streaming).toBe(false)
+      expect(snapshot.blocks.map((block) => [block.kind, 'text' in block ? block.text : null])).toEqual([
+        ['user', 'Hi'],
+        ['agent', 'Partly'],
+      ])
+      expect(peer.calls.filter((call) => call.method === 'turn/interrupt').map((call) => call.params)).toEqual([
+        { threadId: 'thr_1', turnId: 'turn_1' },
+      ])
+    }),
+  )
+
   it.effect('refuses an empty send so the composer keeps the draft', () =>
     Effect.gen(function* () {
       const { manager } = yield* setup()
@@ -372,7 +457,7 @@ describe('ProviderSessionManager', () => {
       const error = yield* Effect.flip(
         manager.dispatch({ op: 'send', provider: 'codex', threadId: 'thr_1', text: '   ' }),
       )
-      expect(error.message).toBe('There is nothing to send.')
+      expect(error).toMatchObject({ _tag: 'CommandRejectedError', reason: 'nothing_to_send' })
     }),
   )
 
@@ -421,9 +506,8 @@ describe('ProviderSessionManager', () => {
       yield* manager.dispatch({ op: 'openThread', threadId: 'thr_1' })
       yield* peer.exit(1, 'Error: config.toml is invalid')
       const lost = yield* until(manager, (snapshot) => snapshot.status === 'connecting')
-      expect(lost.error).toBe(
-        'Codex stopped unexpectedly (exit 1): Error: config.toml is invalid. Docs is reconnecting.',
-      )
+      // The class sentence and the report id of the logged exit; what the process printed stays in the log.
+      expect(lost.error).toMatch(/^Docs lost its connection and is reconnecting\. \(Report [0-9a-f]{8}\)$/)
       expect(lost.blocks).toHaveLength(2)
 
       yield* TestClock.adjust('1 second')
@@ -447,7 +531,7 @@ describe('ProviderSessionManager', () => {
       expect(error._tag).toBe('ProviderTimeoutError')
       const snapshot = yield* manager.snapshot
       expect(snapshot).toMatchObject({ openingThreadId: null, status: 'ready', route: { kind: 'home' } })
-      expect(snapshot.error).toBe(error.message)
+      expect(snapshot.error).toBe('Docs is taking longer than usual. Try again, or use Tools → Refresh.')
       expect(peer.connections()).toBe(1)
     }),
   )
@@ -471,7 +555,7 @@ describe('ProviderSessionManager', () => {
       const peer = makeFakeCodex()
       const codex = CodexAdapter.make(peer.connect)
       let armed = false
-      const flaky: LegacyProviderAdapter = {
+      const flaky: ProviderAdapter = {
         ...codex,
         openSession: Effect.map(codex.openSession, (session) => ({
           ...session,
@@ -479,7 +563,7 @@ describe('ProviderSessionManager', () => {
         })),
       }
       const manager = yield* Manager.make({ defaultCwd: () => '/tmp/docs', openExternal: () => Effect.void }).pipe(
-        Effect.provide(layerAdapters({ codex: fromLegacy(flaky) })),
+        Effect.provide(layerAdapters({ codex: flaky })),
       )
       yield* manager.start('codex')
       yield* until(manager, (snapshot) => snapshot.status === 'ready')
@@ -506,7 +590,7 @@ describe('ProviderSessionManager', () => {
       const peer = makeFakeCodex()
       const codex = CodexAdapter.make(peer.connect)
       let broken = true
-      const flaky: LegacyProviderAdapter = {
+      const flaky: ProviderAdapter = {
         ...codex,
         openSession: Effect.map(codex.openSession, (session) => ({
           ...session,
@@ -515,7 +599,7 @@ describe('ProviderSessionManager', () => {
         })),
       }
       const manager = yield* Manager.make({ defaultCwd: () => '/tmp/docs', openExternal: () => Effect.void }).pipe(
-        Effect.provide(layerAdapters({ codex: fromLegacy(flaky) })),
+        Effect.provide(layerAdapters({ codex: flaky })),
       )
       yield* manager.start('codex')
       yield* until(manager, (snapshot) => snapshot.status === 'ready')
@@ -589,20 +673,20 @@ describe('ProviderSessionManager', () => {
       const peer = makeFakeCodex()
       const codex = CodexAdapter.make(peer.connect)
       let broken = true
-      const flaky: LegacyProviderAdapter = {
+      const flaky: ProviderAdapter = {
         ...codex,
         openSession: Effect.map(codex.openSession, (session) =>
           broken ? ((broken = false), { ...session, events: Stream.die(new Error('bad frame')) }) : session,
         ),
       }
       const manager = yield* Manager.make({ defaultCwd: () => '/tmp/docs', openExternal: () => Effect.void }).pipe(
-        Effect.provide(layerAdapters({ codex: fromLegacy(flaky) })),
+        Effect.provide(layerAdapters({ codex: flaky })),
       )
       yield* manager.start('codex')
       const lost = yield* until(manager, (snapshot) => snapshot.error !== null)
       expect(lost).toMatchObject({
         status: 'connecting',
-        error: 'Something went wrong. Docs saved a report and is reconnecting.',
+        error: `Something went wrong. Docs saved a report and is reconnecting. (Report ${logged[0]?.annotations.reportId})`,
       })
       expect(logged).toEqual([
         {
@@ -616,35 +700,30 @@ describe('ProviderSessionManager', () => {
     }).pipe(Effect.provide(layer))
   })
 
-  it.effect('a recovered retry clears its banner, but never a newer notice that replaced it', () =>
+  it.effect("a retry shows a notice in the document until the answer resumes, never Codex's words", () =>
     Effect.gen(function* () {
       const { peer, manager } = yield* setup()
-      const retry = peer.notify('error', {
-        error: { message: 'Reconnecting… 1/5', codexErrorInfo: null, additionalDetails: null, misalignment: null },
+      yield* manager.dispatch({ op: 'openThread', threadId: 'thr_1' })
+      yield* peer.notify('error', {
+        error: {
+          message: 'Reconnecting to chatgpt.com… 1/5',
+          codexErrorInfo: null,
+          additionalDetails: null,
+          misalignment: null,
+        },
         willRetry: true,
         threadId: 'thr_1',
         turnId: 'turn_1',
       })
-      const answer = peer.notify('item/agentMessage/delta', {
-        threadId: 'thr_1',
-        turnId: 'turn_1',
-        itemId: 'a1',
-        delta: 'Hi',
-      })
-      const banner = manager.snapshot.pipe(Effect.map((snapshot) => snapshot.error))
-
-      yield* retry
       yield* settle
-      expect(yield* banner).toBe('Reconnecting… 1/5')
-      yield* answer
+      const notices = manager.snapshot.pipe(
+        Effect.map((snapshot) => snapshot.blocks.filter((block) => block.kind === 'callout')),
+      )
+      expect(yield* notices).toMatchObject([{ title: 'Trying again', body: '1/5' }])
+      expect((yield* manager.snapshot).error).toBeNull()
+      yield* peer.notify('item/agentMessage/delta', { threadId: 'thr_1', turnId: 'turn_1', itemId: 'a1', delta: 'Hi' })
       yield* settle
-      expect(yield* banner).toBeNull()
-
-      yield* retry
-      yield* peer.notify('warning', { message: 'This folder is read-only.' })
-      yield* answer
-      yield* settle
-      expect(yield* banner).toBe('This folder is read-only.')
+      expect(yield* notices).toEqual([])
     }),
   )
 
@@ -662,7 +741,7 @@ describe('ProviderSessionManager', () => {
       const lost = yield* until(manager, (snapshot) => snapshot.error !== null)
       expect(lost).toMatchObject({
         status: 'connecting',
-        error: 'Something went wrong. Docs saved a report and is reconnecting.',
+        error: `Something went wrong. Docs saved a report and is reconnecting. (Report ${logged[0]?.annotations.reportId})`,
       })
       expect(logged).toEqual([
         {
@@ -702,7 +781,7 @@ describe('ProviderSessionManager', () => {
       const lost = yield* until(manager, (snapshot) => snapshot.error !== null)
       expect(lost).toMatchObject({
         status: 'connecting',
-        error: 'Something went wrong. Docs saved a report and is reconnecting.',
+        error: `Something went wrong. Docs saved a report and is reconnecting. (Report ${logged[0]?.annotations.reportId})`,
       })
       expect(logged).toEqual([
         {
@@ -726,12 +805,12 @@ describe('ProviderSessionManager', () => {
         const manager = yield* Manager.make({ defaultCwd: () => '/tmp/docs', openExternal: () => Effect.void }).pipe(
           Effect.provide(
             layerLoaders({
-              codex: () => Promise.resolve(fromLegacy(CodexAdapter.make(peer.connect))),
+              codex: () => Promise.resolve(CodexAdapter.make(peer.connect)),
               opencode: () => Promise.reject(new Error('unused')),
               claude: () =>
                 claudeLoads++ === 0
                   ? Promise.reject(new Error('Cannot find module ./ClaudeAdapter'))
-                  : Promise.resolve(fromLegacy(ClaudeAdapter.make(() => Promise.resolve(makeFakeClaude().sdk)))),
+                  : Promise.resolve(ClaudeAdapter.make(() => Promise.resolve(makeFakeClaude().sdk))),
             }),
           ),
         )
@@ -747,7 +826,7 @@ describe('ProviderSessionManager', () => {
         yield* manager.dispatch({ op: 'setProvider', provider: 'claude' })
         const seen = yield* Fiber.join(shown)
         const failed = seen[seen.length - 1]!
-        expect(failed.error).toBe('Docs could not load Claude. Docs saved a report.')
+        expect(failed.error).toMatch(/^Docs couldn’t open this library\. \(Report [0-9a-f]{8}\)$/)
         expect(logged).toEqual([
           {
             cause: expect.stringContaining('Cannot find module ./ClaudeAdapter'),
@@ -843,7 +922,7 @@ describe('ProviderSessionManager: turns', () => {
       const { peer, manager } = yield* setup({ reply: null })
       yield* manager.dispatch({ op: 'openThread', threadId: 'thr_2' })
       const error = yield* Effect.flip(manager.dispatch({ op: 'send', ...doc('thr_1'), text: 'Hello' }))
-      expect(error.message).toBe('That document is no longer open.')
+      expect(error).toMatchObject({ _tag: 'CommandRejectedError', reason: 'document_gone' })
       expect(countCalls(peer, 'turn/start')).toBe(0)
     }),
   )
@@ -920,8 +999,8 @@ describe('ProviderSessionManager: turns', () => {
       const exit = yield* Fiber.join(stop)
       if (Exit.isSuccess(exit)) return expect.fail('the refused stop succeeded')
       // What the IPC boundary puts on the banner.
-      const banner = yield* describeFailure(exit.cause)
-      expect(banner).toBe(STOP_FAILED)
+      const banner = presentReport(yield* describeFailure(exit.cause))
+      expect(banner).toBe('Docs couldn’t stop this. Try again.')
       expect(banner).not.toContain('no such turn')
       expect(banner.toLowerCase()).not.toContain('codex')
       yield* TestClock.adjust('10 seconds')
@@ -1161,7 +1240,7 @@ describe('ProviderSessionManager: turns', () => {
   it.effect('a Stop between the page opening the turn and the session taking the send keeps it unsent', () =>
     Effect.gen(function* () {
       const peer = makeFakeCodex({ reply: null })
-      const codex = fromLegacy(CodexAdapter.make(peer.connect))
+      const codex = CodexAdapter.make(peer.connect)
       const gate = yield* Deferred.make<void>()
       let held = true
       const manager = yield* Manager.make({ defaultCwd: () => '/tmp/docs', openExternal: () => Effect.void }).pipe(
@@ -1210,7 +1289,7 @@ describe('ProviderSessionManager: turns', () => {
   it.effect('a stop that times out is left to the deadline, not put back to running', () =>
     Effect.gen(function* () {
       const peer = makeFakeCodex({ reply: null })
-      const codex = fromLegacy(CodexAdapter.make(peer.connect))
+      const codex = CodexAdapter.make(peer.connect)
       const manager = yield* Manager.make({ defaultCwd: () => '/tmp/docs', openExternal: () => Effect.void }).pipe(
         Effect.provide(
           layerAdapters({
