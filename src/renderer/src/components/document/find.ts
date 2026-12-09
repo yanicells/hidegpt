@@ -25,10 +25,10 @@ const NBSP = 0xa0
 /**
  * One paragraph's text as it renders: outside `pre`, whitespace runs are one
  * space and none starts or ends the paragraph; a no-break space reads as a
- * space. `map[i]` is the offset in the raw text of `text[i]`, `starts[n]` the
- * raw offset where `nodes[n]` begins, and `pre` whether the run keeps its spaces.
+ * space. `map[i]` is the offset in the raw text of `text[i]`, and `starts[n]`
+ * the raw offset where `nodes[n]` begins.
  */
-export type Run = { nodes: Text[]; starts: number[]; text: string; map: number[]; pre: boolean; folded?: string }
+export type Run = { nodes: Text[]; starts: number[]; text: string; map: number[]; folded?: string }
 
 /**
  * Lower-cases `text` one character at a time, keeping any character whose
@@ -42,11 +42,6 @@ function fold(text: string): string {
     out += lower.length === char.length ? lower : char
   }
   return out
-}
-
-/** Collapses each whitespace run in `text` to one space, the way the page renders it. */
-function collapse(text: string): string {
-  return text.replace(/[ \t\n\r\f]+/g, ' ')
 }
 
 /** Builds a run's rendered text and offset map from its nodes; `pre` keeps every space. */
@@ -85,10 +80,13 @@ function finish(nodes: Text[], pre: boolean): Run {
     text = text.slice(0, -1)
     map.pop()
   }
-  return { nodes, starts, text, map, pre }
+  return { nodes, starts, text, map }
 }
 
-/** The page's text under `root`, one run per paragraph that has any; whitespace between blocks is none. */
+/**
+ * The page's text under `root`, one run per paragraph that has any; whitespace
+ * between blocks is none. A line break ends a run, so no match spans it, as in Chromium.
+ */
 export function collectRuns(root: Element): Run[] {
   const runs: Run[] = []
   let nodes: Text[] = []
@@ -99,11 +97,19 @@ export function collectRuns(root: Element): Run[] {
     if (run.text.trim()) runs.push(run)
     nodes = []
   }
-  const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-    acceptNode: (node) =>
-      node.parentElement?.closest(SKIP) || !node.nodeValue ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
+  const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, {
+    acceptNode: (node) => {
+      // Elements are walked through; only a <br> is visited.
+      if (node.nodeType === Node.ELEMENT_NODE)
+        return node.nodeName === 'BR' ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP
+      return node.parentElement?.closest(SKIP) || !node.nodeValue ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT
+    },
   })
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node.nodeName === 'BR') {
+      if (nodes.length > 0) close()
+      continue
+    }
     const text = node as Text
     const paragraph = text.parentElement?.closest(PARAGRAPH) ?? root
     if (paragraph !== owner && nodes.length > 0) close()
@@ -125,13 +131,10 @@ function locate(run: Run, index: number, end: boolean): [Text, number] {
 export function searchRuns(runs: readonly Run[], query: string, matchCase = false): Range[] {
   const typed = query.replaceAll('\u00a0', ' ')
   if (!typed.trim()) return []
-  const prepare = (text: string) => (matchCase ? text : fold(text))
-  // A `pre` block keeps its spaces, so it is searched for the query as typed; the rest as it renders.
-  const kept = prepare(typed)
-  const collapsed = prepare(collapse(typed))
+  // As typed, like Chromium: two spaces find nothing where the page draws one.
+  const needle = matchCase ? typed : fold(typed)
   const ranges: Range[] = []
   for (const run of runs) {
-    const needle = run.pre ? kept : collapsed
     const haystack = matchCase ? run.text : (run.folded ??= fold(run.text))
     for (let index = haystack.indexOf(needle); index !== -1; index = haystack.indexOf(needle, index + needle.length)) {
       const range = run.nodes[0]!.ownerDocument.createRange()

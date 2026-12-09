@@ -32,10 +32,13 @@ describe('findRanges', () => {
   })
 
   it('matches whitespace as the page renders it: soft breaks and space runs are one space, except in pre', () => {
-    const root = page('<p>light\n  dependent <i>  reactions</i></p><pre>two  spaces</pre>')
+    const root = page('<p>light\n  dependent <i>  reactions</i></p><pre>two  spaces</pre><p>light<br>bulb</p>')
     expect(texts(findRanges(root, 'light dependent reactions'))).toEqual(['light\n  dependent   reactions'])
-    // The query's own space runs collapse too, outside pre.
-    expect(texts(findRanges(root, 'dependent  reactions'))).toEqual(['dependent   reactions'])
+    // The query is searched as typed, as Chromium does: two spaces find nothing where the page draws one.
+    expect(findRanges(root, 'dependent  reactions')).toEqual([])
+    // A line break ends the text, so nothing matches across it.
+    expect(findRanges(root, 'lightbulb')).toEqual([])
+    expect(texts(findRanges(root, 'bulb'))).toEqual(['bulb'])
     // A pre block keeps its spaces: it matches the query as typed.
     expect(texts(findRanges(root, 'two  spaces'))).toEqual(['two  spaces'])
     expect(texts(findRanges(root, 'two spaces'))).toEqual([])
