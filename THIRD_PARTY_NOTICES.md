@@ -71,8 +71,12 @@ Adapted from T3 Code commits 8a14762c and 5c6f2f12; each item says which.
     and `apps/server/src/provider/ClaudeProvider.ts` (commit 8a14762c).
   - `src/claude/ClaudeAdapter.ts` (commit 5c6f2f12): permission replies tied to
     their tool call (`decisionOf`, from `permissionResultFromDecision`), stopping
-    a stopped turn's background tasks with `stopTask`, and naming a new session
-    through the query's title, from
+    a stopped turn's background tasks with `stopTask`, closing the query after
+    the interrupt of a Stop sent before Claude Code began answering, adopting a
+    turn Claude Code starts on its own (a background task waking it), refusing
+    a picture type Claude can't read before sending
+    (`SUPPORTED_CLAUDE_IMAGE_MIME_TYPES`), and naming a new session through the
+    query's title, from
     `apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts`.
   - `src/claude/mapping.ts`: `isSignedIn`, from the same two files (commit
     8a14762c); `resultOutcome` and `isForeignResult` (commit 5c6f2f12), from
