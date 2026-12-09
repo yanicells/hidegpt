@@ -132,7 +132,10 @@ describe('toolbar tool menus while their panels load', () => {
     render(<ColdToolbar snap={emptySnapshot()} />)
   }
 
-  it('drops a pending open when Escape is pressed and focus leaves before the load lands', async () => {
+  // Each guard gets its own case: Escape with focus still on the trigger,
+  // and focus moving away with no Escape. Either guard alone would pass a
+  // combined test.
+  it('drops a pending open when Escape is pressed before the load lands', async () => {
     let release!: () => void
     const held = new Promise<void>((resolve) => (release = resolve))
     await renderCold(() => held)
@@ -142,6 +145,24 @@ describe('toolbar tool menus while their panels load', () => {
     align.focus()
     await user.keyboard('{Enter}')
     await user.keyboard('{Escape}')
+    expect(document.activeElement).toBe(align)
+
+    release()
+    await held
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(document.activeElement).toBe(align)
+  })
+
+  it('drops a pending open when focus leaves before the load lands', async () => {
+    let release!: () => void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    await renderCold(() => held)
+    const user = userEvent.setup()
+
+    const align = screen.getAllByRole('button', { name: 'Align & indent' })[0]!
+    align.focus()
+    await user.keyboard('{Enter}')
     await user.tab()
     const away = document.activeElement
     expect(away).not.toBe(align)
