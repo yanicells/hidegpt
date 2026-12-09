@@ -54,17 +54,26 @@ Adapted from T3 Code commits 8a14762c and 5c6f2f12; each item says which.
     that turn, and the notifications it opts out of in `initialize`
     (`optOutNotificationMethods`), from `CodexAdapterV2.ts` (commit 5c6f2f12).
   - `src/opencode/OpenCodeAdapter.ts`: message ids in OpenCode's format
-    (`makeMessageIds`) and a set of busy sessions like `busySessionIds`, used
-    here so a repeated busy status starts no new turn, both from
-    `packages/provider-opencode/src/server/adapter.ts`; and reading the
+    (`makeMessageIds`), from `packages/provider-opencode/src/server/adapter.ts`;
+    and reading the
     server's "listening" line (`parseServerUrl`, from
     `packages/provider-opencode/src/server/OpenCodeRuntime.ts`) (commit 8a14762c).
     Also finding a subagent request's document through the server
     (`resolveRoot` and `routeRequest`, from `resolveSessionOwner` and
     `routeRuntimeRequest`) and stopping subagent sessions on Stop
     (`abortDescendants`), from the same `adapter.ts` (commit 5c6f2f12).
+    Also prompt admission (an idle seen before OpenCode took the prompt is
+    held, then settled by reading the session's status), from
+    `advanceOpenCodePromptAdmission` and `reconcileOpenCodePromptAdmissionStatus`,
+    and ending a turn's open requests and a held context overflow at its
+    terminal, from `finalizeTurn`, in the same `adapter.ts` (commit 5c6f2f12).
   - `src/opencode/mapping.ts`: `readableProviderError`, from
-    `packages/provider-opencode/src/server/providerErrorMessage.ts` (commit 8a14762c).
+    `packages/provider-opencode/src/server/providerErrorMessage.ts` (commit 8a14762c);
+    `toolItem` and `commandFailed`, from `openCodeToolTurnItem` and
+    `openCodeCommandFailed` in `packages/provider-opencode/src/server/toolItems.ts`
+    (commit 5c6f2f12).
+  - `src/provider/media.ts`: the image allow-list and 20 MB cap for attachments,
+    from `packages/provider-opencode/src/server/OpenCodeRuntime.ts` (commit 5c6f2f12).
   - `src/claude/ClaudeAdapter.ts`: the streaming-input query per document, the
     capabilities probe that sends no prompt, and approvals as one Deferred per
     request, from `apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts`

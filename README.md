@@ -222,7 +222,8 @@ HideGPT's architecture and the source of reused code. The Effect client for
 `codex app-server` in `src/vendor/effect-codex-app-server/` is vendored from T3
 Code, and the provider adapters, the shared turn tracker and send/Stop gate,
 session manager, process supervision, and replay tests follow its patterns, as
-do smaller pieces of the OpenCode and Claude adapters (each marked in place). In
+do smaller pieces of the OpenCode and Claude adapters (each marked in place), such
+as OpenCode's prompt admission and its image allow-list. In
 the window, the cached Markdown renderer and streaming block splitter come from
 T3 Code's web app, the store's selectors follow its thread-detail state, and the
 font menu adds its faces the way T3's terminal adds its symbols font. The
