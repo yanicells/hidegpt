@@ -269,7 +269,8 @@ export function make(connect: Connect): ProviderAdapter {
           ),
         )
 
-      // Answers Codex itself reads, never the page.
+      // Answers Codex itself reads, never the page. The tool reply carries no `errorMessage`:
+      // older CLIs reject it, though the current schema allows it.
       yield* handle('item/tool/call', () =>
         Effect.succeed({
           contentItems: [{ type: 'inputText' as const, text: 'This Docs window does not host that tool.' }],

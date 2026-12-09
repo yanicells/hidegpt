@@ -955,7 +955,11 @@ describe('CodexAdapter', () => {
         tool: 'calendar',
         arguments: {},
       })
-      expect(tool).toMatchObject({ success: false })
+      // Exactly this shape: older CLIs reject a reply that carries `errorMessage`.
+      expect(tool).toEqual({
+        contentItems: [{ type: 'inputText', text: 'This Docs window does not host that tool.' }],
+        success: false,
+      })
     }),
   )
 
