@@ -290,10 +290,22 @@ describe('presentError', () => {
     )
   })
 
-  it('a command waiting on a failed library reads as that library’s banner, without its report id', () => {
-    const shown = 'This account isn’t set up on this computer yet. (Report 3f2a9c1e)'
-    expect(presentError(new ProviderNotReadyError({ provider: 'opencode', detail: shown }))).toBe(
-      'This account isn’t set up on this computer yet.',
+  it('words a request the provider turned down for a failure class with that class’s sentence', () => {
+    const failed = (failure: 'usage_limit' | 'auth') =>
+      presentError(new ProviderRequestError({ provider: 'codex', operation: 'turn/start', detail: 'ZZPROV', failure }))
+    expect(failed('usage_limit')).toBe('You’ve reached this account’s limit. Try again later.')
+    expect(failed('auth')).toBe('This account signs in outside Docs. Sign in, then use Tools → Refresh.')
+  })
+
+  it('a command waiting on a failed library reads as that library’s banner, with the same report id', () => {
+    const error = new ProviderNotReadyError({
+      provider: 'opencode',
+      detail: 'This account isn’t set up on this computer yet.',
+      reportId: '3f2a9c1e',
+    })
+    expect(presentError(error)).toBe('This account isn’t set up on this computer yet.')
+    expect(presentError(new ProviderNotReadyError({ provider: 'opencode', detail: null }))).toBe(
+      'Docs is still connecting. Try again in a moment.',
     )
   })
 

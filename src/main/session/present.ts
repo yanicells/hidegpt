@@ -13,7 +13,7 @@ import type { FailureReport } from '../../provider/DefectReport'
 import type { ExpectedError, Rejection } from '../../provider/errors'
 import { displayServerName } from '../../shared/labels'
 import type { ApprovalBlock, Block, SuggestionKind } from '../../shared/model'
-import { splitReport, withReport } from '../../shared/report'
+import { withReport } from '../../shared/report'
 import { isStealthy, neutralizeName, stripVendorWords } from '../../shared/stealth'
 
 /**
@@ -111,8 +111,8 @@ const REJECTIONS: Record<Rejection, string> = {
   sign_in_elsewhere: 'This account signs in outside Docs. Sign in, then use Tools → Refresh.',
   tools_in_terminal: 'Manage this library’s tools in a terminal.',
   attachment_unreadable: 'Docs couldn’t read an attached file.',
-  attachment_unsupported: 'Docs can’t attach that file. Use a PNG, JPEG, GIF or WebP image under 20 MB.',
-  request_gone: 'This request is no longer waiting for an answer.',
+  attachment_unsupported: 'Attach a PNG, JPEG, GIF or WebP picture.',
+  request_gone: 'This suggestion is no longer waiting for an answer.',
   answer_refused: 'Docs couldn’t send that answer. Try again.',
   no_model: 'Choose a text style first.',
   session_ended: 'Docs lost its connection. Send your message again.',
@@ -147,10 +147,13 @@ const ERRORS: {
   ProcessExitedError: () => FAILURES.transport_error,
   BinaryMissingError: () => 'This account isn’t set up on this computer yet.',
   NotLoggedInError: () => FAILURES.auth,
-  ProviderRequestError: (error, during) =>
-    error.reason ? REJECTIONS[error.reason] : during === 'connect' ? CONNECT_FAILED : FAILURES.provider_error,
-  // The library's own banner sentence when it failed (worded here), so both banners read alike.
-  ProviderNotReadyError: (error) => (error.detail ? splitReport(error.detail).sentence : NOT_READY),
+  ProviderRequestError: (error, during) => {
+    if (error.reason) return REJECTIONS[error.reason]
+    if (error.failure) return FAILURES[error.failure]
+    return during === 'connect' ? CONNECT_FAILED : FAILURES.provider_error
+  },
+  // The library's own banner sentence when it failed (`notReadyDetail`), so both banners read alike.
+  ProviderNotReadyError: (error) => error.detail ?? NOT_READY,
   ProviderDefectError: () => 'Something went wrong. Docs saved a report and is reconnecting.',
   CommandRejectedError: (error) => REJECTIONS[error.reason],
 }

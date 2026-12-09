@@ -846,12 +846,12 @@ describe('failures and replies', () => {
     expect(screen.getByTestId('composer')).toHaveValue('Why is it green?')
   })
 
-  it('shows a library error’s sentence as a snackbar, with Reload', async () => {
+  it('shows a library error’s sentence as a snackbar, with Refresh', async () => {
     const user = userEvent.setup()
     const { calls } = mount({ status: 'error', error: 'Docs couldn’t reach this library.' })
     expect(screen.getByRole('alert')).toHaveTextContent('Docs couldn’t reach this library.')
     expect(screen.getByTestId('thread-thr_1')).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Reload' }))
+    await user.click(screen.getByRole('button', { name: 'Refresh' }))
     expect(calls).toContainEqual({ op: 'refresh' })
   })
 

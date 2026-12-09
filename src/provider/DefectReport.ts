@@ -109,10 +109,15 @@ export interface FailureReport {
 
 /**
  * Logs a tagged error as a warning by its fields, under a report id, and
- * returns the id. A defect error keeps the id its defect was logged under.
+ * returns the id: the one the banner shows. A defect error keeps the id its
+ * defect was logged under. Nothing is logged, and there is no id, for a
+ * refusal (`isRefusal`) or a library still connecting; a library that failed
+ * to connect returns its failure's id, whose line has the cause.
  */
-export const reportError = (message: string, error: ProviderError): Effect.Effect<string> =>
+export const reportError = (message: string, error: ProviderError): Effect.Effect<string | null> =>
   Effect.gen(function* () {
+    if (error._tag === 'ProviderNotReadyError') return error.reportId ?? null
+    if (isRefusal(error)) return null
     const reportId = error._tag === 'ProviderDefectError' ? error.reportId : yield* newReportId
     yield* Effect.logWarning(message).pipe(Effect.annotateLogs({ ...errorLogFields(error), reportId }))
     return reportId
@@ -133,7 +138,6 @@ export const describeFailure = (cause: Cause.Cause<unknown>): Effect.Effect<Fail
   if (!reason) return Effect.succeed({ error: null, reportId: null })
   const error = reason.error
   if (!isExpectedError(error)) return defect
-  // The tag check again only narrows the type for `reportError`.
-  if (error._tag === 'CommandRejectedError' || isRefusal(error)) return Effect.succeed({ error, reportId: null })
+  if (error._tag === 'CommandRejectedError') return Effect.succeed({ error, reportId: null })
   return Effect.map(reportError('Request failed', error), (reportId) => ({ error, reportId }))
 }

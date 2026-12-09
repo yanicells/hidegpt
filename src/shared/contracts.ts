@@ -356,7 +356,7 @@ export const IpcInvoke = {
     channel: INVOKE_CHANNELS.dispatch,
     payload: Command,
     result: CommandResult,
-    invalid: { ok: false, error: 'Docs could not read that request.' },
+    invalid: { ok: false, error: 'Docs couldn’t read that request.' },
   }),
   pickDirectory: invokeSpec({
     channel: INVOKE_CHANNELS.pickDirectory,
@@ -368,7 +368,7 @@ export const IpcInvoke = {
     channel: INVOKE_CHANNELS.saveImage,
     payload: SaveImageRequest,
     result: SaveImageResult,
-    invalid: { ok: false, error: 'Docs could not read that image.' },
+    invalid: { ok: false, error: 'Docs couldn’t read that image.' },
   }),
 } satisfies ChannelRows<typeof INVOKE_CHANNELS>
 

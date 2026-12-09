@@ -5,7 +5,8 @@ import type { FailureReport } from '../../provider/DefectReport'
 import type { Item, ThreadEvent, TurnId } from '../../provider/events'
 import { EMPTY_CATALOG, type Catalog, type OpenedThread, type TurnSettings } from '../../provider/ProviderAdapter'
 import { appendDelta, clearRetrying, expireRequests, isOpenRequest, openRequests, upsertItem } from './items'
-import { presentFailure, presentItems, presentTitle } from './present'
+import { splitReport } from '../../shared/report'
+import { presentFailure, presentItems, presentReport, presentTitle } from './present'
 
 /**
  * The session manager's state as plain immutable data, plus the pure
@@ -212,6 +213,18 @@ const startedTurn = (turn: OpenTurn | null, turnId: TurnId): OpenTurn | null => 
   if (!turn) return { id: turnId, phase: 'running' }
   if (turn.id !== turnId) return turn
   return turn.phase === 'starting' ? { ...turn, phase: 'running' } : turn
+}
+
+/**
+ * What a command waiting on this library says: the connect failure's sentence and the id it
+ * was logged under, while the library is in error. Never `error`, which an adapter's notice
+ * can set; without a connect failure the command reads as "still connecting".
+ */
+export function notReadyDetail(lib: Library): { readonly detail: string | null; readonly reportId?: string } {
+  const failure = lib.status === 'error' ? lib.connectFailure : null
+  if (!failure) return { detail: null }
+  const { sentence } = splitReport(presentReport(failure, 'connect'))
+  return failure.reportId ? { detail: sentence, reportId: failure.reportId } : { detail: sentence }
 }
 
 /** Folds one provider event into the thread it names. Threads with no runtime are ignored here. */

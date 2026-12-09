@@ -116,7 +116,7 @@ export const Composer = memo(function Composer({
     const paths: string[] = []
     let failure: string | null = null
     for (const outcome of settled) {
-      if (outcome.status === 'rejected') failure ??= 'Docs could not attach that image.'
+      if (outcome.status === 'rejected') failure ??= 'Docs couldn’t attach that image.'
       else if (outcome.value.ok) paths.push(outcome.value.path)
       else failure ??= outcome.value.error
     }

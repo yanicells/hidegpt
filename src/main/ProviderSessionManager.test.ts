@@ -388,6 +388,13 @@ describe('ProviderSessionManager', () => {
       if (Exit.isSuccess(exit)) return expect.fail('opening a document on a library that cannot connect succeeded')
       const banner = presentReport(yield* describeFailure(exit.cause))
       expect(banner).toMatch(/^Docs couldn’t connect\. Try again\. \(Report [0-9a-f]{8}\)$/)
+      // The command connects again, which fails under a new id. A command that leaves the banner alone
+      // shows that banner's id, so "Details" leads to the log line with the cause.
+      const created = yield* Effect.exit(manager.dispatch({ op: 'newDocument', projectId: null }))
+      if (Exit.isSuccess(created)) return expect.fail('a new document on a library that cannot connect succeeded')
+      const { error: shown } = yield* manager.snapshot
+      expect(shown).toMatch(/\(Report [0-9a-f]{8}\)$/)
+      expect(presentReport(yield* describeFailure(created.cause))).toBe(shown)
     }),
   )
 

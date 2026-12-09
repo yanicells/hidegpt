@@ -89,7 +89,7 @@ export function Banners({ snap }: { snap: Snapshot }) {
               void dispatch({ op: 'refresh' })
             }}
           >
-            Reload
+            Refresh
           </button>
           <button
             type="button"

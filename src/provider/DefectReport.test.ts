@@ -7,7 +7,14 @@ import * as References from 'effect/References'
 import { describeFailure, errorLogFields, logDefects, reportDefect } from './DefectReport'
 import { presentReport } from '../main/session/present'
 import { splitReport } from '../shared/report'
-import { CommandRejectedError, ProcessExitedError, ProviderRequestError } from './errors'
+import {
+  CommandRejectedError,
+  isRefusal,
+  ProcessExitedError,
+  ProviderNotReadyError,
+  ProviderRequestError,
+  Rejection,
+} from './errors'
 
 type Logged = { readonly level: string; readonly text: string }
 
@@ -64,21 +71,61 @@ describe('describeFailure', () => {
 
   it.effect('treats a provider refusal the person can fix like a rejection, and reports one that went wrong', () =>
     Effect.gen(function* () {
-      const refusal = (reason: 'busy' | 'answer_refused') =>
+      const refusal = (reason: 'no_model' | 'busy' | 'answer_refused') =>
         failWith(
           Effect.fail(new ProviderRequestError({ provider: 'claude', operation: 'send', detail: reason, reason })),
         )
+      const noModel = yield* refusal('no_model')
+      expect([noModel.sentence, noModel.reportId, noModel.logged]).toEqual(['Choose a text style first.', null, []])
+      // From an adapter, busy means main and the adapter disagree about the turn, so it is logged.
       const busy = yield* refusal('busy')
-      expect([busy.sentence, busy.reportId, busy.logged]).toEqual([
-        'Wait for the current answer to finish, or stop it first.',
-        null,
-        [],
-      ])
+      expect(busy.reportId).toMatch(/^[0-9a-f]{8}$/)
       const refused = yield* refusal('answer_refused')
       expect(refused.reportId).toMatch(/^[0-9a-f]{8}$/)
       expect(refused.logged).toEqual([
         { level: 'Warn', text: expect.stringContaining(`"reportId":"${refused.reportId}"`) },
       ])
+    }),
+  )
+
+  it('treats exactly these provider reasons as refusals the person can fix', () => {
+    const refusals = Rejection.literals.filter((reason) =>
+      isRefusal(new ProviderRequestError({ provider: 'codex', operation: 'send', detail: reason, reason })),
+    )
+    expect(refusals).toEqual([
+      'nothing_to_send',
+      'document_gone',
+      'stop_failed',
+      'needs_folder',
+      'needs_git_folder',
+      'sign_in_elsewhere',
+      'tools_in_terminal',
+      'attachment_unsupported',
+      'request_gone',
+      'no_model',
+      'open_elsewhere',
+      'sign_in_unsupported',
+    ])
+  })
+
+  it.effect('reuses a failed library’s report id for a command waiting on it, without logging again', () =>
+    Effect.gen(function* () {
+      const waiting = (reportId?: string) =>
+        failWith(
+          Effect.fail(
+            new ProviderNotReadyError({
+              provider: 'opencode',
+              detail: 'This account isn’t set up on this computer yet.',
+              ...(reportId ? { reportId } : {}),
+            }),
+          ),
+        )
+      expect(yield* waiting('3f2a9c1e')).toEqual({
+        sentence: 'This account isn’t set up on this computer yet.',
+        reportId: '3f2a9c1e',
+        logged: [],
+      })
+      expect((yield* waiting()).reportId).toBeNull()
     }),
   )
 
