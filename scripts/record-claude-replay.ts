@@ -25,7 +25,8 @@ import * as Stream from 'effect/Stream'
 import * as ClaudeAdapter from '../src/claude/ClaudeAdapter.ts'
 import { recordingSdk, withoutPersonalDetails } from '../src/claude/replay.ts'
 import { SCENARIOS } from '../src/claude/replayScenarios.ts'
-import type { LegacyAdapterEvent as AdapterEvent } from '../src/provider/legacyEvents.ts'
+import { fromLegacy } from '../src/provider/legacyEvents.ts'
+import type { AdapterEvent } from '../src/provider/ProviderAdapter.ts'
 import {
   encodeTranscript,
   leaks,
@@ -100,7 +101,7 @@ async function main() {
     const sdk = recordingSdk(await import('@anthropic-ai/claude-agent-sdk'), entries, allowTurns)
     await Effect.runPromise(
       Effect.gen(function* () {
-        const session = yield* ClaudeAdapter.make(async () => sdk).openSession
+        const session = yield* fromLegacy(ClaudeAdapter.make(async () => sdk)).openSession
         const events: AdapterEvent[] = []
         yield* Stream.runForEach(session.events, (event) => Effect.sync(() => events.push(event))).pipe(
           Effect.forkScoped,

@@ -121,6 +121,12 @@ export interface TurnController {
 /** What a turn-opening write decided: the settings to send with, or why not. */
 type Opened = { readonly ok: true; readonly settings: TurnSettings } | { readonly ok: false; readonly reason: string }
 
+/** Whether anything followed the question `clientId` on the page: the provider began answering it. */
+const answered = (items: ReadonlyArray<{ readonly id: string }>, clientId: string): boolean => {
+  const at = items.findIndex((entry) => entry.id === clientId)
+  return at !== -1 && at < items.length - 1
+}
+
 export const make = (options: TurnControllerOptions): Effect.Effect<TurnController, never, Scope.Scope> =>
   Effect.gen(function* () {
     const { state } = options
@@ -178,7 +184,8 @@ export const make = (options: TurnControllerOptions): Effect.Effect<TurnControll
         }
         yield* session.send(threadId, turnId, { text, images, skill, clientId }, opened.settings, { stopped }).pipe(
           // A turn the stop deadline already settled keeps its question: the page showed it as
-          // asked and stopped, and the provider may still have run it.
+          // asked and stopped, and the provider may still have run it. So does one the provider
+          // began answering before the send was given up: the answer stays, so the question does.
           undoOnFailure(() =>
             update((current) =>
               S.updateRuntime(current, key, (item) =>
@@ -187,7 +194,9 @@ export const make = (options: TurnControllerOptions): Effect.Effect<TurnControll
                   : {
                       ...item,
                       turn: item.turn?.id === turnId ? null : item.turn,
-                      items: item.items.filter((entry) => entry.id !== clientId),
+                      items: answered(item.items, clientId)
+                        ? item.items
+                        : item.items.filter((entry) => entry.id !== clientId),
                     },
               ),
             ),

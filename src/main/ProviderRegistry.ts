@@ -117,7 +117,7 @@ export const retryOnFreshPath = (
  * settle on last launch's PATH; a CLI missing from it waits for `refreshed`. A provider
  * that did start on that PATH keeps its binary and PATH for the session, even once the
  * refresh lands: at worst one launch stale, which is the price of not waiting. Each
- * adapter still speaks the older event shape, so `fromLegacy` translates it.
+ * adapter but Codex still speaks the older event shape, so `fromLegacy` translates it.
  */
 export const layerAfter = (ready: Promise<unknown>, refreshed: () => Promise<unknown> = pathRefreshed) =>
   Layer.effect(
@@ -126,9 +126,7 @@ export const layerAfter = (ready: Promise<unknown>, refreshed: () => Promise<unk
       const supervisor = retryOnFreshPath(yield* ProcessSupervisor, refreshed)
       return fromLoaders({
         codex: () =>
-          ready
-            .then(() => import('../codex/CodexAdapter'))
-            .then((m) => fromLegacy(m.make(m.spawnAppServer(supervisor)))),
+          ready.then(() => import('../codex/CodexAdapter')).then((m) => m.make(m.spawnAppServer(supervisor))),
         opencode: () =>
           ready
             .then(() => import('../opencode/OpenCodeAdapter'))

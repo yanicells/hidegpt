@@ -501,7 +501,7 @@ export const permissionBlockId = (toolUseId: string) => `approval-${toolUseId}`
 export function permissionBlock(id: string, tool: string, input: Record<string, unknown>): ApprovalBlock {
   const card = { kind: 'approval', id, suggestion: 'add', fields: [], questions: [], resolved: null } as const
   if (tool === 'ExitPlanMode') {
-    return { ...card, title: 'Review the plan?', body: typeof input.plan === 'string' ? input.plan : '' }
+    return { ...card, title: 'Review the plan?', body: typeof input.plan === 'string' ? input.plan : '', plan: true }
   }
   // The same one field a callout shows, so a subtask's card shows its description, never its brief.
   const kind = toolKind(tool) ?? 'other'

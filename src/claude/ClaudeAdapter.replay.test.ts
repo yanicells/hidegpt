@@ -9,7 +9,8 @@ import type * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as Stream from 'effect/Stream'
 
-import type { LegacyAdapterEvent as AdapterEvent } from '../provider/legacyEvents'
+import { fromLegacy } from '../provider/legacyEvents'
+import type { AdapterEvent } from '../provider/ProviderAdapter'
 import {
   readTranscript,
   type RecordingMachine,
@@ -47,7 +48,7 @@ const run = <A>(
 ) =>
   Effect.scoped(
     Effect.gen(function* () {
-      const session = yield* ClaudeAdapter.make(async () => sdk).openSession
+      const session = yield* fromLegacy(ClaudeAdapter.make(async () => sdk)).openSession
       const events: AdapterEvent[] = []
       yield* Stream.runForEach(session.events, (event) => Effect.sync(() => events.push(event))).pipe(Effect.forkScoped)
       const result = yield* scenario.run({ session, events, workspace: dir, wait, afterCatalog: Effect.void })
@@ -102,13 +103,13 @@ const everyTurnAsked = (result: ApprovalResult, events: ReadonlyArray<AdapterEve
   expect(result.asked).toHaveLength(approval.prompts.length)
   expect(result.asked.filter((count) => count < 1)).toEqual([])
   const ids = new Set(
-    events.flatMap((event) => (event.type === 'block' && event.block.kind === 'approval' ? [event.block.id] : [])),
+    events.flatMap((event) => (event.type === 'item.upserted' && event.item.kind === 'request' ? [event.item.id] : [])),
   )
   expect(ids.size).toBe(result.asked.reduce((sum, count) => sum + count, 0))
 }
 
 const userTexts = (result: TurnResult) =>
-  result.opened.blocks.flatMap((block) => (block.kind === 'user' ? [block.text] : []))
+  result.opened.items.flatMap((item) => (item.kind === 'user' ? [item.text] : []))
 
 describe('ClaudeAdapter replay', () => {
   it.live('library: no login shows the sign-in hint, the list is empty, a missing document fails', () =>
@@ -152,15 +153,15 @@ describe('ClaudeAdapter replay', () => {
     )
   }
   recorded('turn', turn, (result) => {
-    expect(result.ended.filter((ended) => ended.error)).toEqual([])
+    expect(result.ended.filter((ended) => ended.failure)).toEqual([])
     expect(userTexts(result)).toEqual(turn.prompts)
-    expect(result.opened.blocks.filter((block) => block.kind === 'agent' && block.text)).toHaveLength(
+    expect(result.opened.items.filter((item) => item.kind === 'assistant' && item.text)).toHaveLength(
       turn.prompts.length,
     )
   })
   recorded('stop', stop, (result) => {
     // A stopped turn ends without an error.
-    expect(result.ended).toEqual([{ type: 'turnEnded', threadId: result.opened.threadId }])
+    expect(result.ended).toMatchObject([{ type: 'turn.ended', threadId: result.opened.threadId, failure: null }])
     expect(userTexts(result)).toEqual(stop.prompts)
   })
   recorded('approval', approval, (result, events) => everyTurnAsked(result, events))
@@ -190,15 +191,15 @@ describe('ClaudeAdapter replay', () => {
         const replayed = yield* run(scenario, replay.sdk, replaying.dir)
 
         const shape = (result: TurnResult) =>
-          result.opened.blocks.map((block) => [block.kind, 'text' in block ? block.text : null])
+          result.opened.items.map((item) => [item.kind, 'text' in item ? item.text : null])
         expect(shape(replayed.result)).toEqual(shape(recorded.result))
-        expect(replayed.result.ended.map((ended) => ended.error ?? null)).toEqual(
-          recorded.result.ended.map((ended) => ended.error ?? null),
+        expect(replayed.result.ended.map((ended) => ended.failure?.class ?? null)).toEqual(
+          recorded.result.ended.map((ended) => ended.failure?.class ?? null),
         )
         expect(replay.finished()).toEqual({ failure: null, unused: 0 })
         if (scenario === turn) {
           expect(
-            replayed.result.opened.blocks.flatMap((block) => (block.kind === 'agent' ? [block.text] : [])),
+            replayed.result.opened.items.flatMap((item) => (item.kind === 'assistant' ? [item.text] : [])),
           ).toEqual(turn.prompts.map((prompt) => `You asked: ${prompt}`))
         } else {
           expect(entries.some((entry) => entry.type === 'expect_outbound' && entry.label === 'query.interrupt')).toBe(
@@ -240,8 +241,8 @@ describe('ClaudeAdapter replay', () => {
       const replayed = yield* run(approval, replay.sdk, replaying.dir)
       everyTurnAsked(replayed.result, replayed.events)
       expect(replayed.result.asked).toEqual([1, 2])
-      expect(replayed.result.ended.map((ended) => ended.error ?? null)).toEqual(
-        recorded.result.ended.map((ended) => ended.error ?? null),
+      expect(replayed.result.ended.map((ended) => ended.failure?.class ?? null)).toEqual(
+        recorded.result.ended.map((ended) => ended.failure?.class ?? null),
       )
       expect(replay.finished()).toEqual({ failure: null, unused: 0 })
 
@@ -281,7 +282,7 @@ describe('ClaudeAdapter replay', () => {
       const fake = makeFakeClaude()
       const { result } = yield* run(turn, recordingSdk(fake.sdk, [], false), WORKSPACE)
       expect(fake.queries.flatMap((query) => query.prompts)).toEqual([])
-      expect(result.ended[0]?.error).toContain('HIDEGPT_RECORD_TURNS=1')
+      expect(result.ended[0]?.failure?.detail).toContain('HIDEGPT_RECORD_TURNS=1')
     }),
   )
 

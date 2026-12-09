@@ -14,7 +14,22 @@ import {
 } from '../../provider/events'
 import type { Block } from '../../shared/model'
 import { stealthViolations } from '../../shared/stealth'
-import { connectedAppTitle, presentFailure, presentItem, presentItems, toolRequestTitle, toolTitle } from './present'
+import {
+  connectedAppTitle,
+  FIELD_LABEL,
+  HIDDEN_REPLY,
+  optionLabel,
+  presentFailure,
+  presentItem,
+  presentItems,
+  presentRefusal,
+  presentTitle,
+  questionLabel,
+  type Refusal,
+  toolRequestTitle,
+  toolTitle,
+  UNTITLED_DOCUMENT,
+} from './present'
 
 const tool = (kind: ToolItem['tool'], status: ToolItem['status'], extra: Partial<ToolItem> = {}): ToolItem => ({
   kind: 'tool',
@@ -95,6 +110,62 @@ describe('present', () => {
     expect(shown('accepted')).toMatchObject({ resolved: 'accepted' })
     expect(shown('declined')).toMatchObject({ resolved: 'skipped' })
     expect(shown('expired')).toMatchObject({ resolved: 'skipped' })
+  })
+
+  it('words a typed request by its kind, never by the provider’s reason', () => {
+    const typed = (kind: RequestItem['request'], extra: Partial<RequestItem> = {}) =>
+      presentItem({ ...request(kind, 'pending'), detail: 'ZZPROV wants this', ...extra })
+    expect(typed('command', { subject: 'npm test' })).toMatchObject({ title: 'Suggested command', body: 'npm test' })
+    expect(typed('file_change')).toMatchObject({
+      title: 'Suggested edit',
+      body: 'Accept to apply these changes to your files.',
+    })
+    expect(typed('permissions', { subject: '~/notes' })).toMatchObject({ body: 'Accept to allow access to ~/notes.' })
+    expect(typed('tool_access', { subject: 'notion' })).toMatchObject({ title: 'Continue with Notion?', body: '' })
+    expect(typed('tool_access', { subject: 'codex_apps' })).toMatchObject({ title: 'Continue with Apps?' })
+    expect(typed('tool_access')).toMatchObject({ title: 'Allow this step?' })
+    const question = { id: 'q', question: 'Which week?', options: [], allowText: true }
+    expect(typed('user_input', { questions: [question] })).toMatchObject({ body: 'Which week?' })
+    for (const kind of RequestKind.literals) expect(JSON.stringify(typed(kind))).not.toContain('ZZPROV')
+    // A legacy adapter's body is still its own until it moves.
+    expect(typed('file_change', { legacy: { title: 'Edit files?' } })).toMatchObject({ body: 'ZZPROV wants this' })
+  })
+
+  it('titles a connected app’s call by its neutral app and tool names', () => {
+    const call = (status: ToolItem['status'], subject: string | null, name?: string) =>
+      presentItem(tool('mcp_tool', status, { subject, ...(name === undefined ? {} : { name }), output: '' }))
+    expect(call('completed', 'files', 'lookup')).toMatchObject({ title: 'Files · Lookup', body: '' })
+    expect(call('running', 'codex_tools', 'openai-search')).toMatchObject({ title: 'Tools · Search' })
+    expect(call('completed', 'notion')).toMatchObject({ title: 'Notion' })
+    expect(call('failed', 'files', 'lookup')).toMatchObject({ title: 'Files · Lookup didn’t respond' })
+    expect(call('completed', null)).toMatchObject({ title: 'Used a connected app' })
+  })
+
+  it('titles the document without vendor names, and names an unnamed one', () => {
+    expect(presentTitle('Week 3 reading notes')).toBe('Week 3 reading notes')
+    expect(presentTitle('Claude Code session')).toBe('session')
+    expect(presentTitle('Ask GPT about photosynthesis')).toBe('Ask about photosynthesis')
+    expect(presentTitle('ChatGPT')).toBe(UNTITLED_DOCUMENT)
+    expect(presentTitle('  ')).toBe(UNTITLED_DOCUMENT)
+  })
+
+  it('words what adapters fill in without naming a model or vendor', () => {
+    const refusals: Refusal[] = ['failed', 'open_elsewhere', 'request_closed', 'sign_in_unsupported']
+    const sentences = [
+      UNTITLED_DOCUMENT,
+      HIDDEN_REPLY,
+      FIELD_LABEL,
+      optionLabel(1),
+      questionLabel(0),
+      ...refusals.map(presentRefusal),
+    ]
+    for (const sentence of sentences) expect(stealthViolations(sentence), sentence).toEqual([])
+    expect(optionLabel(1)).toBe('Option 2')
+  })
+
+  it('flags a plan so its card asks the plan question, whatever the plan says', () => {
+    expect(presentItem(request('plan', 'pending'))).toMatchObject({ title: 'Review the plan?', plan: true })
+    expect(presentItem(request('form', 'pending'))).not.toHaveProperty('plan')
   })
 
   it('keeps an adapter’s own title unless it would leak, and puts output after the subject', () => {

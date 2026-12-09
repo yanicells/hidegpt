@@ -7,7 +7,7 @@ import * as Exit from 'effect/Exit'
 import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
 import * as Queue from 'effect/Queue'
-import * as Scope from 'effect/Scope'
+import type * as Scope from 'effect/Scope'
 import * as Stream from 'effect/Stream'
 
 import { CAPABILITIES } from '../shared/model'
@@ -21,16 +21,22 @@ import {
   ProviderTimeoutError,
 } from '../provider/errors'
 import { reportDefect } from '../provider/DefectReport'
-import type { Failure } from '../provider/events'
+import type { Failure, Item, RequestItem, TurnStatus } from '../provider/events'
+import { failureOf } from '../provider/failure'
+import { forkObservedIn } from '../provider/observed'
 import type { ProcessSupervisor } from '../provider/ProcessSupervisor'
 import { randomUuidV4 } from '../provider/randomUuid'
-import type { Catalog, TurnSettings } from '../provider/ProviderAdapter'
 import type {
-  LegacyAdapterEvent as AdapterEvent,
-  LegacyOpenedThread as OpenedThread,
-  LegacyProviderAdapter as ProviderAdapter,
-  LegacyProviderSession as ProviderSession,
-} from '../provider/legacyEvents'
+  AdapterEvent,
+  Catalog,
+  OpenedThread,
+  ProviderAdapter,
+  ProviderSession,
+  TurnSettings,
+} from '../provider/ProviderAdapter'
+import { makeTurnGate } from '../provider/turnGate'
+import { makeTurnTracker, type TurnOutcome, type TurnTracker } from '../provider/turnTracker'
+import { presentFailure, presentRefusal, UNTITLED_DOCUMENT } from '../main/session/present'
 import * as CodexClient from '../vendor/effect-codex-app-server/client.ts'
 import * as CodexError from '../vendor/effect-codex-app-server/errors.ts'
 import type * as CodexRpc from '../vendor/effect-codex-app-server/rpc.ts'
@@ -40,16 +46,15 @@ import {
   APPROVALS,
   type ApprovalMethod,
   type ApprovalSpec,
-  blocksFromTurns,
   codexFailure,
-  docsSafe,
   formatCodexError,
   isHiddenReply,
-  itemToBlock,
+  itemsFromTurns,
+  itemToItem,
   type McpServer,
   type Project,
   type RateLimits,
-  retryNotice,
+  retryProgress,
   type ThreadItem,
   toAccount,
   toDoc,
@@ -61,11 +66,14 @@ import {
 } from './mapping'
 
 /**
- * Codex `app-server` (JSON-RPC over stdio) as a `ProviderAdapter`. One process
- * serves every thread. The typed client is vendored from T3 Code
- * (`effect-codex-app-server`); this module maps it onto HideGPT's events and
- * blocks, the way T3's `CodexAdapterV2` maps it onto orchestration events.
- * The wire-to-model mapping itself lives in `./mapping`.
+ * Codex `app-server` (JSON-RPC over stdio) as a `ProviderAdapter` on the
+ * canonical contract (`../provider/events`). One process serves every thread.
+ * The typed client is vendored from T3 Code (`effect-codex-app-server`); this
+ * module maps it onto typed items and turns, the way T3's `CodexAdapterV2`
+ * maps it onto orchestration events. Turn bookkeeping is the shared tracker's
+ * (`turnTracker`), the order of sends and Stops the shared gate's (`turnGate`),
+ * and every word the page shows is `present.ts`'s. The wire-to-model mapping
+ * itself lives in `./mapping`.
  */
 
 export type Client = CodexClient.CodexAppServerClient['Service']
@@ -95,6 +103,32 @@ const PAGE = 30
 const DOC_PAGE = 50
 const MAX_DOC_PAGES = 20
 
+// Adapted from T3 Code (https://github.com/pingdotgg/t3code),
+// apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts:250 (`optOutNotificationMethods`)
+// at commit 5c6f2f12. Copyright (c) 2026 T3 Tools Inc. MIT License; see THIRD_PARTY_NOTICES.md.
+/**
+ * Notifications the adapter drops, so Codex never sends them: streamed reasoning, plans and
+ * progress that stay off the page, and token counts. Each name is a method of the generated
+ * schema (`UPSTREAM_METHODS`) that the protocol allowlist leaves out; `CodexAdapter.test.ts`
+ * checks both.
+ */
+export const OPT_OUT_NOTIFICATIONS = [
+  'item/reasoning/summaryTextDelta',
+  'item/reasoning/summaryPartAdded',
+  'item/reasoning/textDelta',
+  'item/plan/delta',
+  'item/mcpToolCall/progress',
+  'item/fileChange/outputDelta',
+  'turn/plan/updated',
+  'thread/tokenUsage/updated',
+] as const
+
+/** What Docs tells Codex it supports, in `initialize`. */
+export const CLIENT_CAPABILITIES = {
+  experimentalApi: true,
+  optOutNotificationMethods: [...OPT_OUT_NOTIFICATIONS],
+}
+
 const signalOf = (error: unknown): string | null =>
   /signal: '([A-Z0-9]+)'/.exec(error instanceof Error ? error.message : String(error))?.[1] ?? null
 
@@ -112,17 +146,12 @@ export function exitError(error: CodexError.CodexAppServerError): ProcessExitedE
   return new ProcessExitedError({ provider: 'codex', code: null, signal: signalOf(cause) })
 }
 
+const refused = (operation: string, detail: string) =>
+  new ProviderRequestError({ provider: 'codex', operation, detail })
+
 function requestError(method: string, error: CodexError.CodexAppServerError): ProviderError {
-  if (error._tag === 'CodexAppServerRequestError') {
-    return new ProviderRequestError({ provider: 'codex', operation: method, detail: formatCodexError(error.message) })
-  }
-  if (error._tag === 'CodexAppServerProtocolParseError') {
-    return new ProviderRequestError({
-      provider: 'codex',
-      operation: method,
-      detail: 'Docs got an unexpected reply. Try again.',
-    })
-  }
+  if (error._tag === 'CodexAppServerRequestError') return refused(method, formatCodexError(error.message))
+  if (error._tag === 'CodexAppServerProtocolParseError') return refused(method, presentRefusal('failed'))
   return exitError(error)
 }
 
@@ -143,6 +172,7 @@ export const call =
 type PendingApproval = {
   readonly threadId: string
   readonly answer: Deferred.Deferred<ApprovalReply>
+  readonly item: RequestItem
 }
 
 /** Builds the adapter over a way to connect (the spawned process by default). */
@@ -152,6 +182,7 @@ export function make(connect: Connect): ProviderAdapter {
     capabilities: CAPABILITIES.codex,
     openSession: Effect.gen(function* () {
       const client = yield* connect
+      const scope = yield* Effect.scope
       const services = yield* Effect.context<never>()
       const rpc = call(client)
       const events = yield* Queue.unbounded<AdapterEvent>()
@@ -160,31 +191,61 @@ export function make(connect: Connect): ProviderAdapter {
 
       /** Threads this connection resumed or started (server-side subscriptions). */
       const loaded = new Set<string>()
-      /** The running turn per thread; `turn/interrupt` needs its id. */
-      const activeTurns = new Map<string, string>()
       const approvals = new Map<string, PendingApproval>()
+      const lineage = makeLineage()
       let modes: ReadonlyArray<Mode> = []
+
+      const tracker = yield* makeTurnTracker({
+        provider: 'codex',
+        emit,
+        // A send given up whose turn Codex started anyway: it is stopped, off the notification
+        // reader (which must not wait on a response it reads itself).
+        stopLate: (threadId, nativeTurnId) =>
+          nativeTurnId === null
+            ? Effect.void
+            : Effect.asVoid(
+                forkObservedIn(scope, { name: 'codex.stopLateTurn', quiet: 'the turn may already have ended' })(
+                  rpc('turn/interrupt', { threadId, turnId: nativeTurnId }),
+                ),
+              ),
+      })
+      const gate = makeTurnGate(tracker)
+
+      /** Requests still waiting when their turn ends no longer wait: Codex gets a decline, and a late reply is refused. */
+      const expireRequests = (threadId: string | null) =>
+        Effect.forEach(
+          [...approvals].filter(([, pending]) => threadId === null || pending.threadId === threadId),
+          ([id, pending]) => {
+            approvals.delete(id)
+            return Deferred.succeed(pending.answer, { accept: false, answers: {} })
+          },
+          { discard: true },
+        )
+      /** Ends the thread's open turn; its requests expire with it. */
+      const endTurn = (threadId: string, outcome: TurnOutcome) =>
+        Effect.tap(tracker.end(threadId, outcome), (closed) => (closed ? expireRequests(threadId) : Effect.void))
+      const failAll = (detail: string) => Effect.andThen(tracker.failAll(detail), expireRequests(null))
 
       // The vendored dispatch handles a handler's failure but not its die: a notification
       // reader would end silently, and a request would never be answered, leaving the turn
-      // hanging. A die is a Docs bug, so it is reported and ends the session here; the
-      // manager restarts it with a plain banner.
+      // hanging. A die is a Docs bug, so it is reported, every open turn fails, and the session
+      // ends here; the supervisor restarts it with a plain banner.
       const defect = yield* Deferred.make<never, ProviderError>()
       const endOnDefect = (cause: Cause.Cause<unknown>) =>
         reportDefect(cause).pipe(
+          Effect.tap((reportId) => failAll(`defect ${reportId}`)),
           Effect.flatMap((reportId) => Deferred.fail(defect, new ProviderDefectError({ provider: 'codex', reportId }))),
           Effect.asVoid,
         )
-      const lineage = makeLineage()
-      yield* registerNotifications(client, emit, { loaded, activeTurns, lineage, endOnDefect })
+      yield* registerNotifications(client, emit, { loaded, tracker, endTurn, lineage, endOnDefect })
 
       /**
        * `client.handleServerRequest`, with a die reported and the session ended. The error
        * reply is only for the types: the connection closes, and the restarted Codex starts over.
        *
        * Why restart rather than answer `internalError` and carry on: a die is a Docs bug partway
-       * through a handler, so Docs' side may be half-updated (an approval block on the page with
-       * no pending entry behind it, an elicitation counter raised but never lowered). A restart
+       * through a handler, so Docs' side may be half-updated (a request on the page with no
+       * pending entry behind it, an elicitation counter raised but never lowered). A restart
        * reloads the document from Codex's own transcript and shows the banner; carrying on would
        * leave the page out of step with Codex and say nothing.
        */
@@ -208,6 +269,8 @@ export function make(connect: Connect): ProviderAdapter {
           ),
         )
 
+      // Answers Codex itself reads, never the page. The tool reply carries no `errorMessage`:
+      // older CLIs reject it, though the current schema allows it.
       yield* handle('item/tool/call', () =>
         Effect.succeed({
           contentItems: [{ type: 'inputText' as const, text: 'This Docs window does not host that tool.' }],
@@ -219,9 +282,9 @@ export function make(connect: Connect): ProviderAdapter {
       )
       // Codex only asks for tokens a client supplied itself; Docs signs in through Codex's own
       // ChatGPT login, which Codex refreshes, so this should never come. If it does, sign in again.
-      yield* handle('account/chatgptAuthTokens/refresh', () =>
+      yield* handle('account/chatgptAuthTokens/refresh', (params) =>
         Effect.gen(function* () {
-          yield* emit({ type: 'notice', message: 'Sign in again to refresh this session.' })
+          yield* emit({ type: 'notice', message: presentFailure(failureOf('auth', params.reason)) })
           yield* emit({ type: 'invalidate', part: 'account' })
           return yield* Effect.fail(
             CodexError.CodexAppServerRequestError.internalError('Codex-managed ChatGPT auth has no refreshable tokens'),
@@ -229,10 +292,10 @@ export function make(connect: Connect): ProviderAdapter {
         }),
       )
 
-      // An approval holds its request open on a Deferred until the person answers. Codex
-      // settles it itself (`serverRequest/resolved`) when the turn ends; the vendored
-      // protocol then interrupts this fiber, and the block shows as skipped. A subagent's
-      // request shows in the document that started it, since only that one is on screen.
+      // A request holds its server request open on a Deferred until the person answers, or its
+      // turn ends. Codex settles it itself (`serverRequest/resolved`) when the turn ends; the
+      // vendored protocol then interrupts this fiber, and the request shows as expired. A
+      // subagent's request shows in the document that started it, since only that one is on screen.
       const awaitApproval =
         <M extends ApprovalMethod>(method: M) =>
         (params: CodexRpc.ServerRequestParamsByMethod[M]) =>
@@ -241,23 +304,28 @@ export function make(connect: Connect): ProviderAdapter {
             const immediate = spec.answerAtOnce?.(params)
             if (immediate) return immediate
             const threadId = lineage.rootOf(spec.threadId(params))
-            const blockId = `approval-${yield* randomUuidV4}`
+            const id = `approval-${yield* randomUuidV4}`
             const answer = yield* Deferred.make<ApprovalReply>()
-            approvals.set(blockId, { threadId, answer })
-            yield* emit({ type: 'block', threadId, block: spec.block(blockId, params) })
+            const item = spec.request(id, params)
+            approvals.set(id, { threadId, answer, item })
+            yield* emit({ type: 'item.upserted', threadId, turnId: tracker.current(threadId), item })
             const reply = yield* Deferred.await(answer).pipe(
-              Effect.onInterrupt(() => emit({ type: 'resolved', threadId, blockId, resolved: 'skipped' })),
-              Effect.ensuring(Effect.sync(() => approvals.delete(blockId))),
+              Effect.onInterrupt(() =>
+                emit({
+                  type: 'item.upserted',
+                  threadId,
+                  turnId: tracker.current(threadId),
+                  item: { ...item, status: 'expired' },
+                }),
+              ),
+              Effect.ensuring(Effect.sync(() => approvals.delete(id))),
             )
             return spec.response(params, reply)
           })
       const handleApproval = <M extends ApprovalMethod>(method: M) => handle(method, awaitApproval(method))
       yield* Effect.forEach(APPROVAL_METHODS, handleApproval, { discard: true })
 
-      yield* rpc('initialize', {
-        clientInfo: CODEX_CLIENT_INFO,
-        capabilities: { experimentalApi: true },
-      })
+      yield* rpc('initialize', { clientInfo: CODEX_CLIENT_INFO, capabilities: CLIENT_CAPABILITIES })
       yield* client
         .notify('initialized', undefined)
         .pipe(Effect.mapError((error) => requestError('initialized', error)))
@@ -296,9 +364,62 @@ export function make(connect: Connect): ProviderAdapter {
         }
       }
 
+      /** The native `turn/start`, resuming the thread first if this connection has not; succeeds with Codex's turn id. */
+      const startTurn = (threadId: string, input: Parameters<ProviderSession['send']>[2], settings: TurnSettings) =>
+        Effect.gen(function* () {
+          // A thread the server unloaded (or this connection never resumed) resumes first.
+          if (!loaded.has(threadId)) {
+            yield* rpc('thread/resume', { threadId, excludeTurns: true })
+            loaded.add(threadId)
+          }
+          const items: UserInput[] = [
+            ...(input.text ? [{ type: 'text' as const, text: input.text, text_elements: [] }] : []),
+            ...input.images.map((path) => ({ type: 'localImage' as const, path })),
+            ...(input.skill ? [{ type: 'skill' as const, name: input.skill.name, path: input.skill.path }] : []),
+          ]
+          const started = yield* rpc('turn/start', {
+            threadId,
+            input: items,
+            clientUserMessageId: input.clientId,
+            ...turnOverrides(settings),
+          })
+          return started.turn.id
+        })
+
+      // Stop ends the document's turn and every subagent turn under it, as T3's `interruptTurn`
+      // stops the whole lineage; a subagent left running would hold the document's turn open.
+      const stopLineage = (threadId: string, nativeTurnId: string | null) =>
+        Effect.suspend(() => {
+          const targets = [
+            ...(nativeTurnId === null ? [] : [[threadId, nativeTurnId] as const]),
+            ...lineage.turnsUnder(threadId),
+          ]
+          if (!targets.length) return Effect.void
+          // One turn that already ended must not stop the others; fail only if none stopped.
+          return Effect.forEach(
+            targets,
+            ([thread, turnId]) => Effect.exit(rpc('turn/interrupt', { threadId: thread, turnId })),
+            { concurrency: 'unbounded' },
+          ).pipe(
+            Effect.flatMap((exits) => {
+              const failed = exits.filter(Exit.isFailure)
+              return failed.length < exits.length ? Effect.void : Effect.failCause(failed[0]!.cause)
+            }),
+          )
+        })
+
       const session: ProviderSession = {
         events: Stream.fromQueue(events),
-        awaitExit: client.awaitTermination.pipe(Effect.mapError(exitError), Effect.raceFirst(Deferred.await(defect))),
+        // Turns still open when the backend dies (a defect included) end as failed, so nothing waits on them.
+        awaitExit: client.awaitTermination.pipe(
+          Effect.mapError(exitError),
+          Effect.raceFirst(Deferred.await(defect)),
+          Effect.onError((cause) => {
+            if (Cause.hasInterruptsOnly(cause)) return Effect.void
+            const error = Cause.squash(cause)
+            return failAll(error instanceof Error ? error.message : String(error))
+          }),
+        ),
 
         loadCatalog: Effect.gen(function* () {
           const [account, models, projects, modeList, tools] = yield* Effect.all(
@@ -386,12 +507,14 @@ export function make(connect: Connect): ProviderAdapter {
               (yield* Effect.option(
                 rpc('thread/turns/list', { threadId: id, limit: PAGE, sortDirection: 'desc', itemsView: 'full' }),
               ).pipe(Effect.map(Option.getOrNull)))
+            // A turn already running (opened mid-answer) is adopted under an app id.
             const running = page?.data.find((turn) => turn.status === 'inProgress')
-            if (running) activeTurns.set(id, running.id)
+            const activeTurnId =
+              resumed.thread.status.type === 'active' ? yield* tracker.adopt(id, running?.id ?? null) : null
             return {
               threadId: id,
-              title: resumed.thread.name?.trim() || 'Untitled document',
-              blocks: blocksFromTurns([...(page?.data ?? [])].reverse()),
+              title: resumed.thread.name?.trim() || UNTITLED_DOCUMENT,
+              items: itemsFromTurns([...(page?.data ?? [])].reverse()),
               olderCursor: page?.backwardsCursor ?? resumed.turnsBackwardsCursor ?? null,
               cwd: resumed.cwd,
               settings: {
@@ -399,7 +522,7 @@ export function make(connect: Connect): ProviderAdapter {
                 effort: resumed.reasoningEffort ?? null,
                 serviceTier: resumed.serviceTier ?? null,
               },
-              streaming: resumed.thread.status.type === 'active',
+              activeTurnId,
             } satisfies OpenedThread
           }),
 
@@ -416,8 +539,8 @@ export function make(connect: Connect): ProviderAdapter {
             if (options.title) yield* Effect.ignore(rpc('thread/name/set', { threadId: id, name: options.title }))
             return {
               threadId: id,
-              title: options.title || 'Untitled document',
-              blocks: [],
+              title: options.title || UNTITLED_DOCUMENT,
+              items: [],
               olderCursor: null,
               cwd: started.cwd,
               settings: {
@@ -425,13 +548,14 @@ export function make(connect: Connect): ProviderAdapter {
                 effort: started.reasoningEffort ?? null,
                 serviceTier: started.serviceTier ?? null,
               },
+              activeTurnId: null,
             } satisfies OpenedThread
           }),
 
         loadOlder: (threadId, cursor) =>
           rpc('thread/turns/list', { threadId, cursor, limit: PAGE, sortDirection: 'desc', itemsView: 'full' }).pipe(
             Effect.map((page) => ({
-              blocks: blocksFromTurns([...page.data].reverse()),
+              items: itemsFromTurns([...page.data].reverse()),
               cursor: page.backwardsCursor ?? null,
             })),
           ),
@@ -439,70 +563,18 @@ export function make(connect: Connect): ProviderAdapter {
         // Sync by contract, so it runs on the session's services (a seeded `Random` in tests).
         messageId: () => `local-${Effect.runSyncWith(services)(randomUuidV4)}`,
 
-        send: (threadId, input, settings) =>
-          Effect.gen(function* () {
-            // A thread the server unloaded (or this connection never resumed) resumes first.
-            if (!loaded.has(threadId)) {
-              yield* rpc('thread/resume', { threadId, excludeTurns: true })
-              loaded.add(threadId)
-            }
-            const items: UserInput[] = [
-              ...(input.text ? [{ type: 'text' as const, text: input.text, text_elements: [] }] : []),
-              ...input.images.map((path) => ({ type: 'localImage' as const, path })),
-              ...(input.skill ? [{ type: 'skill' as const, name: input.skill.name, path: input.skill.path }] : []),
-            ]
-            const started = yield* rpc('turn/start', {
-              threadId,
-              input: items,
-              clientUserMessageId: input.clientId,
-              ...turnOverrides(settings),
-            })
-            activeTurns.set(threadId, started.turn.id)
-            return started.turn.id
-          }),
+        send: (threadId, turnId, input, settings, options) =>
+          gate.send(threadId, turnId, options, startTurn(threadId, input, settings)),
 
-        // Stop ends the document's turn and every subagent turn under it, as T3's `interruptTurn`
-        // stops the whole lineage; a subagent left running would hold the document's turn open.
-        interrupt: (threadId) =>
-          Effect.suspend(() => {
-            const targets = [...activeTurns].filter(([thread]) => lineage.rootOf(thread) === threadId)
-            if (!targets.length) {
-              return Effect.fail(
-                new ProviderRequestError({
-                  provider: 'codex',
-                  operation: 'turn/interrupt',
-                  detail: 'Nothing is running in this document.',
-                }),
-              )
-            }
-            // One turn that already ended must not stop the others; fail only if none stopped.
-            return Effect.forEach(
-              targets,
-              ([thread, turnId]) => Effect.exit(rpc('turn/interrupt', { threadId: thread, turnId })),
-              {
-                concurrency: 'unbounded',
-              },
-            ).pipe(
-              Effect.flatMap((exits) => {
-                const failed = exits.filter(Exit.isFailure)
-                return failed.length < exits.length ? Effect.void : Effect.failCause(failed[0].cause)
-              }),
-            )
-          }),
+        // A Stop that crosses the answer's natural end is not an error: the session state may not
+        // have seen the end yet, and there is nothing left to stop.
+        interrupt: (threadId, turnId) => gate.interrupt(threadId, turnId, (native) => stopLineage(threadId, native)),
 
         respond: (_threadId, approvalId, reply) =>
           Effect.gen(function* () {
             const pending = approvals.get(approvalId)
             const taken = pending ? yield* Deferred.succeed(pending.answer, reply) : false
-            if (!taken) {
-              return yield* Effect.fail(
-                new ProviderRequestError({
-                  provider: 'codex',
-                  operation: 'respond',
-                  detail: 'This request is no longer waiting for an answer.',
-                }),
-              )
-            }
+            if (!taken) return yield* Effect.fail(refused('respond', presentRefusal('request_closed')))
           }),
 
         rename: (threadId, name) => Effect.asVoid(rpc('thread/name/set', { threadId, name })),
@@ -522,13 +594,7 @@ export function make(connect: Connect): ProviderAdapter {
           Effect.flatMap((result) =>
             result.type === 'chatgpt'
               ? Effect.succeed(result.authUrl)
-              : Effect.fail(
-                  new ProviderRequestError({
-                    provider: 'codex',
-                    operation: 'login',
-                    detail: 'This sign-in method is not supported in Docs.',
-                  }),
-                ),
+              : Effect.fail(refused('login', presentRefusal('sign_in_unsupported'))),
           ),
         ),
 
@@ -551,29 +617,36 @@ type Lineage = ReturnType<typeof makeLineage>
 // 5c6f2f12. Copyright (c) 2026 T3 Tools Inc. MIT License; see THIRD_PARTY_NOTICES.md.
 
 /**
- * Which thread started which. Subagents run in threads of their own; their requests and
- * Stop belong to the document that spawned them, and their own text stays off the page.
+ * Which thread started which, and the subagent turns running now. Subagents run in threads of
+ * their own; their requests and Stop belong to the document that spawned them, and their own
+ * text stays off the page. The document's own turn is the tracker's.
  */
 export function makeLineage() {
   const parents = new Map<string, string>()
+  /** The running turn of each subagent thread. */
+  const running = new Map<string, string>()
+  const rootOf = (threadId: string) => {
+    const seen = new Set<string>()
+    let current = threadId
+    for (let parent = parents.get(current); parent !== undefined && !seen.has(parent); parent = parents.get(current)) {
+      seen.add(current)
+      current = parent
+    }
+    return current
+  }
   return {
     adopt: (child: string, parent: string) => {
       if (child !== parent) parents.set(child, parent)
     },
     isChild: (threadId: string) => parents.has(threadId),
-    rootOf: (threadId: string) => {
-      const seen = new Set<string>()
-      let current = threadId
-      for (
-        let parent = parents.get(current);
-        parent !== undefined && !seen.has(parent);
-        parent = parents.get(current)
-      ) {
-        seen.add(current)
-        current = parent
-      }
-      return current
+    rootOf,
+    started: (threadId: string, turnId: string) => void running.set(threadId, turnId),
+    ended: (threadId: string, turnId: string) => {
+      if (running.get(threadId) === turnId) running.delete(threadId)
     },
+    /** The subagent turns running under `root`, as [thread, turn] pairs. */
+    turnsUnder: (root: string): ReadonlyArray<readonly [string, string]> =>
+      [...running].filter(([thread]) => rootOf(thread) === root),
   }
 }
 
@@ -586,234 +659,232 @@ function spawnedBy(source: SessionSource): string | null {
   return typeof agent === 'object' && 'thread_spawn' in agent ? agent.thread_spawn.parent_thread_id : null
 }
 
-/** Codex notifications as adapter events. Every thread event names its thread; the manager routes it. */
+/** Codex's word for how a turn ended, as the turn's status; null while it runs. */
+const TURN_STATUS: Readonly<Record<string, TurnStatus>> = {
+  completed: 'completed',
+  interrupted: 'interrupted',
+  failed: 'failed',
+}
+
+type NotificationContext = {
+  readonly loaded: Set<string>
+  readonly tracker: TurnTracker
+  readonly endTurn: (threadId: string, outcome: TurnOutcome) => Effect.Effect<boolean>
+  readonly lineage: Lineage
+  readonly endOnDefect: (cause: Cause.Cause<unknown>) => Effect.Effect<void>
+}
+
+/** Codex notifications as canonical events. Every thread event names its thread; the manager routes it. */
 function registerNotifications(
   client: Client,
   emit: (event: AdapterEvent) => Effect.Effect<void>,
-  {
-    loaded,
-    activeTurns,
-    lineage,
-    endOnDefect,
-  }: {
-    readonly loaded: Set<string>
-    readonly activeTurns: Map<string, string>
-    readonly lineage: Lineage
-    readonly endOnDefect: (cause: Cause.Cause<unknown>) => Effect.Effect<void>
-  },
+  { loaded, tracker, endTurn, lineage, endOnDefect }: NotificationContext,
 ) {
   // A die here would end the vendored reader silently and leave the page waiting.
   const on = <M extends CodexRpc.ServerNotificationMethod>(
     method: M,
-    toEvents: (params: Notification<M>) => ReadonlyArray<AdapterEvent>,
+    handler: (params: Notification<M>) => Effect.Effect<void>,
   ) =>
     client.handleServerNotification(method, (params) =>
-      Effect.suspend(() => Effect.forEach(toEvents(params), emit, { discard: true })).pipe(
+      Effect.suspend(() => handler(params)).pipe(
         Effect.catchCauseIf(
           (cause) => !Cause.hasInterruptsOnly(cause),
           (cause) => endOnDefect(cause),
         ),
       ),
     )
-  /** Like `on`, for thread events: a subagent's own events never reach the page. */
-  const onThread = <M extends CodexRpc.ServerNotificationMethod>(
-    method: M,
-    toEvents: (params: Notification<M> & { readonly threadId: string }) => ReadonlyArray<AdapterEvent>,
-  ) =>
-    on(method, (params) =>
-      'threadId' in params && typeof params.threadId === 'string' && !lineage.isChild(params.threadId)
-        ? toEvents({ ...params, threadId: params.threadId })
-        : [],
-    )
+  const emitAll = (events: ReadonlyArray<AdapterEvent>) => Effect.forEach(events, emit, { discard: true })
+  /**
+   * Whether a thread event reaches the page: never a subagent's own, and never one of a native
+   * turn that already ended here (a stopped turn's tail, or one that started after its send was
+   * given up).
+   */
+  const shown = (threadId: string, nativeTurnId: string | null) =>
+    !lineage.isChild(threadId) && (nativeTurnId === null || !tracker.isEnded(threadId, nativeTurnId))
 
-  /** Per thread: the failure Codex reported for a turn before its `turn/completed`. */
-  const failures = new Map<string, { readonly turnId: string; readonly failure: Failure }>()
   /** A stopped document's end, held until its subagents' turns have ended too. */
-  const heldEnds = new Map<string, AdapterEvent>()
-  const runningUnder = (root: string) =>
-    [...activeTurns.keys()].some((thread) => thread !== root && lineage.rootOf(thread) === root)
-  /** The "Reconnecting…" banner per thread, cleared once Codex is answering again. */
-  const retrying = new Map<string, string>()
+  const heldEnds = new Map<string, TurnOutcome>()
   /** Replies Codex moderated to hide while they stream: their deltas never reach the page. */
   const hidden = new Set<string>()
   let rateLimits: RateLimits | null = null
 
-  const recovered = (threadId: string): ReadonlyArray<AdapterEvent> => {
-    const message = retrying.get(threadId)
-    retrying.delete(threadId)
-    return message ? [{ type: 'clearNotice', message }] : []
-  }
-  const blockEvents = (p: { readonly threadId: string; readonly item: ThreadItem }): ReadonlyArray<AdapterEvent> => {
-    if (p.item.type === 'collabAgentToolCall' && p.item.tool === 'spawnAgent') {
-      for (const child of p.item.receiverThreadIds) lineage.adopt(child, p.item.senderThreadId)
-    }
-    if (p.item.type === 'subAgentActivity' && p.item.kind === 'started') lineage.adopt(p.item.agentThreadId, p.threadId)
-    if (lineage.isChild(p.threadId)) return []
-    if (isHiddenReply(p.item)) hidden.add(p.item.id)
-    const block = itemToBlock(p.item)
-    // An agent message starts empty and grows by deltas; only its completed text replaces them.
-    if (!block || (block.kind === 'agent' && !block.text)) return []
-    return [
-      { type: 'block', threadId: p.threadId, block, replaces: p.item.type === 'userMessage' ? p.item.clientId : null },
-    ]
-  }
-  const warning = (text: string | null | undefined): ReadonlyArray<AdapterEvent> => {
-    const message = docsSafe(text)
-    return message ? [{ type: 'notice', message }] : []
-  }
+  const upsert = (threadId: string, item: Item, replaces?: string | null) =>
+    emit({
+      type: 'item.upserted',
+      threadId,
+      turnId: tracker.current(threadId),
+      item,
+      ...(replaces === undefined ? {} : { replaces }),
+    })
+  const itemEvent = (p: { readonly threadId: string; readonly turnId: string; readonly item: ThreadItem }) =>
+    Effect.suspend(() => {
+      if (p.item.type === 'collabAgentToolCall' && p.item.tool === 'spawnAgent') {
+        for (const child of p.item.receiverThreadIds) lineage.adopt(child, p.item.senderThreadId)
+      }
+      if (p.item.type === 'subAgentActivity' && p.item.kind === 'started')
+        lineage.adopt(p.item.agentThreadId, p.threadId)
+      if (!shown(p.threadId, p.turnId)) return Effect.void
+      if (isHiddenReply(p.item)) hidden.add(p.item.id)
+      const item = itemToItem(p.item)
+      // An assistant message starts empty and grows by deltas; only its completed text replaces them.
+      if (!item || (item.kind === 'assistant' && !item.text)) return Effect.void
+      return upsert(p.threadId, item, p.item.type === 'userMessage' ? p.item.clientId : null)
+    })
+  const failureOfTurn = (error: Parameters<typeof codexFailure>[0]): Failure =>
+    codexFailure(error, usageLimitResetAt(rateLimits))
 
   const docsChanged = { type: 'invalidate', part: 'docs' } as const
+  const signedIn: ReadonlyArray<AdapterEvent> = [
+    { type: 'loginUrl', url: null },
+    { type: 'invalidate', part: 'account' },
+  ]
+  /** The thread is gone: its open turn ends, and the page learns it cannot be used. */
+  const closed = (threadId: string) =>
+    Effect.gen(function* () {
+      loaded.delete(threadId)
+      if (tracker.current(threadId) !== null) yield* endTurn(threadId, { status: 'interrupted', failure: null })
+      yield* emitAll([{ type: 'thread.closed', threadId }, docsChanged])
+    })
+
   return Effect.all(
     [
-      onThread('item/agentMessage/delta', (p) => [
-        ...recovered(p.threadId),
-        ...(hidden.has(p.itemId)
-          ? []
-          : [
-              {
-                type: 'text' as const,
-                threadId: p.threadId,
-                blockId: p.itemId,
-                delta: p.delta,
-                create: { kind: 'agent' as const },
-              },
-            ]),
-      ]),
-      onThread('item/commandExecution/outputDelta', (p) => [
-        ...recovered(p.threadId),
-        {
-          type: 'text',
-          threadId: p.threadId,
-          blockId: p.itemId,
-          delta: p.delta,
-          create: { kind: 'callout', title: 'Running a command' },
-        },
-      ]),
-      onThread('turn/diff/updated', (p) => [
-        {
-          type: 'block',
-          threadId: p.threadId,
-          block: { kind: 'callout', id: `diff-${p.turnId}`, title: 'Changes', body: p.diff },
-        },
-      ]),
-      // Any work starting means Codex is answering again, so the retry banner goes.
-      on('item/started', (p) => [...(lineage.isChild(p.threadId) ? [] : recovered(p.threadId)), ...blockEvents(p)]),
-      on('item/completed', (p) => {
-        const events = blockEvents(p)
-        hidden.delete(p.item.id)
-        return events
-      }),
-      on('turn/started', (p) => {
-        activeTurns.set(p.threadId, p.turn.id)
-        if (lineage.isChild(p.threadId)) return []
-        // A new turn replaces a stopped one whose end was still held for its subagents.
-        heldEnds.delete(p.threadId)
-        return [{ type: 'turnStarted', threadId: p.threadId, nativeTurnId: p.turn.id }]
-      }),
-      on('turn/completed', (p) => {
-        if (activeTurns.get(p.threadId) === p.turn.id) activeTurns.delete(p.threadId)
-        const reported = failures.get(p.threadId)
-        failures.delete(p.threadId)
-        if (lineage.isChild(p.threadId)) {
-          // The last subagent turn under a stopped document lets the document's end through.
-          const root = lineage.rootOf(p.threadId)
-          const held = heldEnds.get(root)
-          if (!held || runningUnder(root)) return []
-          heldEnds.delete(root)
-          return [held]
-        }
-        // Only a failed turn shows an error: its own, else what Codex reported for that turn (T3 reads
-        // `latestProviderFailure` the same way).
-        const failure =
-          p.turn.status !== 'failed'
-            ? undefined
-            : p.turn.error
-              ? codexFailure(p.turn.error, usageLimitResetAt(rateLimits))
-              : reported?.turnId === p.turn.id
-                ? reported.failure
-                : undefined
-        const end: AdapterEvent = {
-          type: 'turnEnded',
-          threadId: p.threadId,
-          nativeTurnId: p.turn.id,
-          ...(failure ? { failure } : {}),
-        }
-        // Stop interrupts the whole lineage; as in T3, the document ends once its subagents have.
-        if (p.turn.status === 'interrupted' && runningUnder(p.threadId)) {
-          heldEnds.set(p.threadId, end)
-          return recovered(p.threadId)
-        }
-        return [...recovered(p.threadId), end]
-      }),
-      // A retry shows a banner until Codex answers again; a final error waits for `turn/completed`,
-      // so a turn ends exactly once (T3 records it as the turn's failure the same way).
-      onThread('error', (p) => {
-        if (!p.willRetry) {
-          // An error for a turn that is no longer running belongs to no turn (T3 ignores it too).
-          const running = activeTurns.get(p.threadId)
-          if (running === undefined || running === p.turnId) {
-            failures.set(p.threadId, {
-              turnId: p.turnId,
-              failure: codexFailure(p.error, usageLimitResetAt(rateLimits)),
+      on('item/agentMessage/delta', (p) =>
+        shown(p.threadId, p.turnId) && !hidden.has(p.itemId)
+          ? emit({
+              type: 'item.delta',
+              threadId: p.threadId,
+              itemId: p.itemId,
+              delta: p.delta,
+              create: { kind: 'assistant', id: p.itemId, text: '', phase: 'final' },
             })
+          : Effect.void,
+      ),
+      on('item/commandExecution/outputDelta', (p) =>
+        shown(p.threadId, p.turnId)
+          ? emit({
+              type: 'item.delta',
+              threadId: p.threadId,
+              itemId: p.itemId,
+              delta: p.delta,
+              create: { kind: 'tool', id: p.itemId, tool: 'command', status: 'running', subject: null, output: '' },
+            })
+          : Effect.void,
+      ),
+      // The turn's changes so far, as one row that each update replaces.
+      on('turn/diff/updated', (p) =>
+        shown(p.threadId, p.turnId)
+          ? upsert(p.threadId, {
+              kind: 'tool',
+              id: `diff-${p.turnId}`,
+              tool: 'file_change',
+              status: 'completed',
+              subject: null,
+              output: p.diff,
+            })
+          : Effect.void,
+      ),
+      on('item/started', itemEvent),
+      on('item/completed', (p) =>
+        Effect.ensuring(
+          itemEvent(p),
+          Effect.sync(() => hidden.delete(p.item.id)),
+        ),
+      ),
+      on('turn/started', (p) => {
+        if (lineage.isChild(p.threadId)) return Effect.sync(() => lineage.started(p.threadId, p.turn.id))
+        // A new turn ends a stopped one whose end was still held for its subagents.
+        const held = heldEnds.get(p.threadId)
+        heldEnds.delete(p.threadId)
+        const ended = held ? endTurn(p.threadId, held) : Effect.void
+        return Effect.andThen(ended, tracker.started(p.threadId, p.turn.id))
+      }),
+      on('turn/completed', (p) =>
+        Effect.gen(function* () {
+          const status = TURN_STATUS[p.turn.status]
+          if (status === undefined) return
+          if (lineage.isChild(p.threadId)) {
+            lineage.ended(p.threadId, p.turn.id)
+            // The last subagent turn under a stopped document lets the document's end through.
+            const root = lineage.rootOf(p.threadId)
+            const held = heldEnds.get(root)
+            if (!held || lineage.turnsUnder(root).length > 0) return
+            heldEnds.delete(root)
+            yield* endTurn(root, held)
+            return
           }
-          return recovered(p.threadId)
+          // `turn/completed` is the authoritative terminal (T3's probe-derived requirements); a
+          // failed turn without its own error was already ended by its `error` notification.
+          const outcome: TurnOutcome = {
+            status,
+            failure: status === 'failed' && p.turn.error ? failureOfTurn(p.turn.error) : null,
+            nativeTurnId: p.turn.id,
+          }
+          // Stop interrupts the whole lineage; as in T3, the document ends once its subagents have.
+          if (status === 'interrupted' && lineage.turnsUnder(p.threadId).length > 0) {
+            heldEnds.set(p.threadId, outcome)
+            return
+          }
+          yield* endTurn(p.threadId, outcome)
+        }),
+      ),
+      // A final error ends its turn now, failed; the tracker drops the `turn/completed` that follows.
+      // A retry shows a notice until Codex answers again (the session state drops it then).
+      on('error', (p) => {
+        if (!shown(p.threadId, p.turnId)) return Effect.void
+        if (!p.willRetry) {
+          return Effect.asVoid(
+            endTurn(p.threadId, { status: 'failed', failure: failureOfTurn(p.error), nativeTurnId: p.turnId }),
+          )
         }
-        const message = retryNotice(p.error.message)
-        retrying.set(p.threadId, message)
-        return [{ type: 'notice', message }]
+        return upsert(p.threadId, {
+          kind: 'notice',
+          id: `retry-${p.turnId}`,
+          notice: 'retrying',
+          detail: retryProgress(p.error.message),
+        })
       }),
-      on('account/rateLimits/updated', (p) => {
-        const update = p.rateLimits
-        if (update.limitId && update.limitId !== 'codex') return []
-        // Updates are partial: an omitted window keeps what Codex said before.
-        rateLimits = {
-          ...rateLimits,
-          ...update,
-          primary: update.primary !== undefined ? update.primary : (rateLimits?.primary ?? null),
-          secondary: update.secondary !== undefined ? update.secondary : (rateLimits?.secondary ?? null),
-        }
-        return []
-      }),
-      on('warning', (p) => warning(p.message)),
-      on('guardianWarning', (p) => warning(p.message)),
-      on('configWarning', (p) => warning(p.summary)),
-      onThread('thread/name/updated', (p) =>
-        p.threadName ? [{ type: 'title', threadId: p.threadId, title: p.threadName }] : [],
+      on('account/rateLimits/updated', (p) =>
+        Effect.sync(() => {
+          const update = p.rateLimits
+          if (update.limitId && update.limitId !== 'codex') return
+          // Updates are partial: an omitted window keeps what Codex said before.
+          rateLimits = {
+            ...rateLimits,
+            ...update,
+            primary: update.primary !== undefined ? update.primary : (rateLimits?.primary ?? null),
+            secondary: update.secondary !== undefined ? update.secondary : (rateLimits?.secondary ?? null),
+          }
+        }),
+      ),
+      // Codex's warnings are its own words, so they go to the log, never the page.
+      on('warning', () => Effect.logWarning('Codex sent a warning')),
+      on('guardianWarning', () => Effect.logWarning('Codex sent a guardian warning')),
+      on('configWarning', () => Effect.logWarning('Codex found a problem in its config')),
+      on('thread/name/updated', (p) =>
+        p.threadName && !lineage.isChild(p.threadId)
+          ? emit({ type: 'thread.renamed', threadId: p.threadId, title: p.threadName })
+          : Effect.void,
       ),
       // The server unloaded the thread; the next send resumes it.
-      on('thread/closed', (p) => {
-        loaded.delete(p.threadId)
-        return []
-      }),
-      on('thread/deleted', (p) => {
-        loaded.delete(p.threadId)
-        return [{ type: 'closed', threadId: p.threadId }, docsChanged]
-      }),
-      on('thread/archived', (p) => {
-        loaded.delete(p.threadId)
-        return [{ type: 'closed', threadId: p.threadId }, docsChanged]
-      }),
+      on('thread/closed', (p) => Effect.sync(() => loaded.delete(p.threadId))),
+      on('thread/deleted', (p) => closed(p.threadId)),
+      on('thread/archived', (p) => closed(p.threadId)),
       on('thread/started', (p) => {
         const parent = spawnedBy(p.thread.source)
         if (parent) lineage.adopt(p.thread.id, parent)
-        return parent ? [] : [docsChanged]
+        return parent ? Effect.void : emit(docsChanged)
       }),
-      on('thread/unarchived', () => [docsChanged]),
-      on('account/updated', () => [
-        { type: 'loginUrl', url: null },
-        { type: 'invalidate', part: 'account' },
-      ]),
-      on('account/login/completed', () => [
-        { type: 'loginUrl', url: null },
-        { type: 'invalidate', part: 'account' },
-      ]),
-      on('skills/changed', () => [{ type: 'invalidate', part: 'skills' }]),
-      on('project/changed', () => [{ type: 'invalidate', part: 'projects' }]),
-      on('mcpServer/oauthLogin/completed', () => [
-        { type: 'loginUrl', url: null },
-        { type: 'invalidate', part: 'tools' },
-      ]),
+      on('thread/unarchived', () => emit(docsChanged)),
+      on('account/updated', () => emitAll(signedIn)),
+      on('account/login/completed', () => emitAll(signedIn)),
+      on('skills/changed', () => emit({ type: 'invalidate', part: 'skills' })),
+      on('project/changed', () => emit({ type: 'invalidate', part: 'projects' })),
+      on('mcpServer/oauthLogin/completed', () =>
+        emitAll([
+          { type: 'loginUrl', url: null },
+          { type: 'invalidate', part: 'tools' },
+        ]),
+      ),
     ],
     { discard: true },
   )
