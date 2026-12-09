@@ -1,9 +1,17 @@
 /*
+ * Adapted from T3 Code (apps/web/src/terminal/ghostty/surface.ts).
+ * Copyright (c) 2026 T3 Tools Inc. Licensed under the MIT License; see THIRD_PARTY_NOTICES.md.
+ *
  * The font menu's faces (fontsource, SIL OFL 1.1). The menu draws each Docs
  * font name in its own face; nothing else uses these, so they stay out of the
  * launch CSS and main.tsx adds them after the first frame. Latin, regular
  * weight only. Carlito and Caladea are the metric-compatible stand-ins for
  * Calibri and Cambria (see `fontStack`).
+ *
+ * T3 loads its terminal's symbols font the same way: a `.woff2?url` import, a
+ * `new FontFace` and `document.fonts.add` (surface.ts:19,60-61). It awaits
+ * `face.load()` because the terminal measures with the face at once; a menu row
+ * can wait for its face, so these stay lazy like an `@font-face` rule.
  */
 import amaticSc from '@fontsource/amatic-sc/files/amatic-sc-latin-400-normal.woff2?url'
 import caladea from '@fontsource/caladea/files/caladea-latin-400-normal.woff2?url'
@@ -46,8 +54,9 @@ const FONT_MENU_FACES: ReadonlyArray<readonly [family: string, url: string]> = [
 ]
 
 /**
- * Registers the faces, as fontsource's `latin-400.css` would. Like an
- * `@font-face` rule, a face is fetched only when a menu row first draws with it.
+ * Registers the faces with the descriptors fontsource's `latin-400.css` gives
+ * them (weight 400, swap, no unicode-range). Like an `@font-face` rule, a face
+ * is fetched only when a menu row first draws with it.
  */
 export function addFontMenuFaces(): void {
   for (const [family, url] of FONT_MENU_FACES) {

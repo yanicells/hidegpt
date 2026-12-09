@@ -104,6 +104,9 @@ Adapted from T3 Code commits 8a14762c and 5c6f2f12; each item says which.
     `apps/desktop/src/window/DesktopApplicationMenu.test.ts`.
   - `src/renderer/src/components/layout/RenderErrorBoundary.tsx` (commit
     5c6f2f12): from `apps/web/src/components/RenderErrorBoundary.tsx`.
+  - `src/renderer/src/fontMenu.ts` (commit 5c6f2f12): bundled faces added
+    through `.woff2?url` imports, `new FontFace` and `document.fonts.add`, from
+    `apps/web/src/terminal/ghostty/surface.ts`.
   - `src/main/ProviderSessionManager.ts` and `src/opencode/OpenCodeAdapter.ts`:
     handling a defect in a long-lived fiber with `Effect.catchCause` and
     re-interrupting on interruption, from
